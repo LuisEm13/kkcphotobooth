@@ -58,12 +58,23 @@ async function openLens(open, choice, cancelled) {
   }
 }
 
-export function useCamera(device, resolution, choice) {
+// Serialize hardware opens across mounts, including a permission prompt that
+// finishes after navigating away. Retire the old track before opening another.
+let opening = Promise.resolve()
+export function useCamera(
+  device,
+  resolution,
+  choice,
+  aspect = 'Auto',
+  orientation = 'Auto',
+) {
   const [attempt, retry] = useState(0),
     [stream, setStream] = useState(null),
     [switchFailed, setSwitchFailed] = useState(false),
     [error, setError] = useState('')
   const video = useRef(null)
+  const failures = useRef(0)
+  const [size, resize] = useState(null)
   useEffect(() => {
     const media = navigator.mediaDevices
     let cancelled = false,
@@ -71,7 +82,16 @@ export function useCamera(device, resolution, choice) {
       timer
     const reconnect = () => {
       clearTimeout(timer)
-      timer = setTimeout(() => retry((i) => i + 1), 3000)
+      if (failures.current >= 4) return
+      timer = setTimeout(
+        () => {
+          if (!cancelled && !document.hidden) {
+            failures.current++
+            retry((i) => i + 1)
+          }
+        },
+        1500 * 2 ** failures.current,
+      )
     }
     async function connect() {
       setError('')
@@ -82,13 +102,19 @@ export function useCamera(device, resolution, choice) {
           throw Error(
             'Camera access requires HTTPS or localhost and a supported browser.',
           )
+        const ratio = aspect === '4:3' ? 4 / 3 : 16 / 9
+        const portrait = orientation === 'Portrait'
+        const long = Math.round(resolution * ratio)
         const open = (source) =>
           media.getUserMedia({
             audio: false,
             video: {
               resizeMode: { ideal: 'none' },
-              width: { ideal: Math.round((resolution * 16) / 9) },
-              height: { ideal: resolution },
+              width: { ideal: portrait ? resolution : long },
+              height: { ideal: portrait ? long : resolution },
+              ...(aspect !== 'Auto' || orientation !== 'Auto'
+                ? { aspectRatio: { ideal: portrait ? 1 / ratio : ratio } }
+                : {}),
               ...source,
             },
           })
@@ -118,6 +144,13 @@ export function useCamera(device, resolution, choice) {
           return
         }
         const track = current.getVideoTracks()[0]
+        track.onmute = () => {
+          if (!cancelled) {
+            setStream(null)
+            setError('Waiting for camera signal. Retry if it does not resume.')
+          }
+        }
+        track.onunmute = ready
         track.onended = () => {
           if (!cancelled) {
             setStream(null)
@@ -127,8 +160,8 @@ export function useCamera(device, resolution, choice) {
         }
         const v = video.current
         v.srcObject = current
-        await v.play()
-        if (!cancelled) setStream(current)
+        // Don't block the next hardware request on playback of a detached video.
+        v.play().then(ready).catch(playError)
       } catch (e) {
         if (cancelled) return
         current?.getTracks().forEach((t) => t.stop())
@@ -150,23 +183,67 @@ export function useCamera(device, resolution, choice) {
           reconnect()
       }
     }
+    function ready() {
+      if (
+        cancelled ||
+        !current?.active ||
+        v.readyState < 2 ||
+        !v.videoWidth ||
+        !v.videoHeight
+      )
+        return
+      const t = current.getVideoTracks()[0]
+      if (t.muted || t.readyState !== 'live') return
+      const info = t.getSettings()
+      resize({
+        width: info.width || v.videoWidth,
+        height: info.height || v.videoHeight,
+      })
+      failures.current = 0
+      clearTimeout(timer)
+      setError('')
+      setStream(current)
+    }
+    function playError() {
+      if (cancelled) return
+      setStream(null)
+      setError('Camera preview paused. Retry to resume.')
+    }
     const changed = () => {
-      if (!current || !current.active) reconnect()
+      if ((!current && failures.current) || (current && !current.active)) {
+        failures.current = 0
+        reconnect()
+      }
+    }
+    const resume = () => {
+      if (document.hidden || cancelled) return
+      if (current?.active) {
+        if (v.paused) v.play().then(ready).catch(playError)
+        else ready()
+      } else if (current || failures.current) reconnect()
     }
     media?.addEventListener('devicechange', changed)
     const v = video.current
-    connect()
+    document.addEventListener('visibilitychange', resume)
+    v.addEventListener('resize', ready)
+    v.addEventListener('playing', ready)
+    v.addEventListener('error', playError)
+    opening = opening.then(() => (cancelled ? undefined : connect()))
     return () => {
+      document.removeEventListener('visibilitychange', resume)
+      v.removeEventListener('resize', ready)
+      v.removeEventListener('playing', ready)
+      v.removeEventListener('error', playError)
       cancelled = true
       clearTimeout(timer)
       media?.removeEventListener('devicechange', changed)
       current?.getTracks().forEach((t) => {
-        t.onended = null
+        t.onended = t.onmute = t.onunmute = null
         t.stop()
       })
       if (v) v.srcObject = null
     }
-  }, [device, resolution, attempt, choice])
+  }, [device, resolution, attempt, choice, aspect, orientation])
   const track = stream?.getVideoTracks()[0]
   const activeId = track?.getSettings().deviceId
   const facing =
@@ -175,13 +252,17 @@ export function useCamera(device, resolution, choice) {
     'user'
   return {
     video,
+    size,
     stream,
     activeId,
     facing,
     switchFailed,
     fallback: !choice && device && activeId && device !== activeId,
     error,
-    retry: () => retry((i) => i + 1),
+    retry: () => {
+      failures.current = 0
+      retry((i) => i + 1)
+    },
   }
 }
 function LensSwitch({ cam, disabled, onSwitch }) {
@@ -219,7 +300,7 @@ function LensSwitch({ cam, disabled, onSwitch }) {
 }
 
 export function CameraControls({ cam, disabled, onSwitch }) {
-  const { stream, video, retry, error, fallback } = cam
+  const { stream, size, retry, error, fallback } = cam
   const mobile = useSyncExternalStore(watchMobileView, isMobileView)
   return (
     <div className="row justify-center camera-status">
@@ -233,10 +314,7 @@ export function CameraControls({ cam, disabled, onSwitch }) {
       ) : (
         <small>
           {stream
-            ? '● Connected · ' +
-              video.current.videoWidth +
-              ' × ' +
-              video.current.videoHeight
+            ? '● Connected · ' + size.width + ' × ' + size.height
             : 'Connecting camera…'}
         </small>
       )}
@@ -257,8 +335,17 @@ export function CameraControls({ cam, disabled, onSwitch }) {
     </div>
   )
 }
-export async function capture(video, mirror = false) {
-  if (!video?.videoWidth || video.readyState < 2 || !video.srcObject?.active)
+export async function capture(video, mirror = false, onShutter) {
+  const track = video?.srcObject?.getVideoTracks()[0]
+  if (
+    document.hidden ||
+    !video?.videoWidth ||
+    !video.videoHeight ||
+    video.readyState < 2 ||
+    video.paused ||
+    track?.readyState !== 'live' ||
+    track.muted
+  )
     throw Error('Photo capture failed. Reconnect your camera and retry.')
   const c = canvas(video.videoWidth, video.videoHeight),
     ctx = c.getContext('2d')
@@ -267,10 +354,21 @@ export async function capture(video, mirror = false) {
     ctx.scale(-1, 1)
   }
   ctx.drawImage(video, 0, 0)
-  return encode(c, 'image/png')
+  onShutter?.()
+  try {
+    return await encode(c, 'image/png')
+  } finally {
+    c.width = 0
+  }
 }
 export function TestCamera({ s, onReady, onPhoto }) {
-  const cam = useCamera(s.device, s.resolution)
+  const cam = useCamera(
+    s.device,
+    s.resolution,
+    null,
+    s.cameraAspect,
+    s.cameraOrientation,
+  )
   return (
     <div className="stack">
       <video
@@ -349,9 +447,22 @@ export function CameraSettings({ s, set }) {
       <button type="button" onClick={() => setTesting(!testing)}>
         {testing ? 'Stop camera' : 'Test camera'}
       </button>
+      <Field
+        label="Preferred camera aspect ratio"
+        options={['Auto', '16:9', '4:3']}
+        value={s.cameraAspect}
+        onChange={(v) => set('cameraAspect', v)}
+      />
+      <Field
+        label="Preferred camera orientation"
+        options={['Auto', 'Landscape', 'Portrait']}
+        value={s.cameraOrientation}
+        onChange={(v) => set('cameraOrientation', v)}
+      />
       <small className="full-row">
-        Saved in this browser for every session. If your camera is missing,
-        select Test camera and allow access.
+        Camera, mirror, paper and fullscreen preferences stay in this browser.
+        The camera may choose the closest supported size. If your camera is
+        missing, select Test camera and allow access.
       </small>
       {testing && (
         <div className="full-row">
@@ -366,6 +477,7 @@ function Resolution({ s, set }) {
     <Field
       label="Resolution"
       options={[
+        [480, '480p'],
         [720, '720p'],
         [1080, '1080p'],
         [1440, '1440p'],

@@ -18,14 +18,23 @@ export async function atomic(entries) {
     [...new Set(entries.map((e) => e[0]))],
     'readwrite',
   )
-  await Promise.all([
-    ...entries.map(([store, key, value]) =>
-      value === undefined
-        ? tx.objectStore(store).delete(key)
-        : tx.objectStore(store).put(value, key),
-    ),
-    tx.done,
-  ])
+  // A synchronous serialization error can occur after earlier puts have
+  // been scheduled. Abort explicitly so files and metadata stay together.
+  const writes = [tx.done]
+  try {
+    for (const [store, key, value] of entries) {
+      writes.push(
+        value === undefined
+          ? tx.objectStore(store).delete(key)
+          : tx.objectStore(store).put(value, key),
+      )
+    }
+  } catch (e) {
+    tx.abort()
+    await Promise.allSettled(writes)
+    throw e
+  }
+  await Promise.all(writes)
 }
 export async function getDrafts() {
   const keys = await (await db).getAllKeys('app')

@@ -44,3 +44,15 @@ test('finishing the previous settings request preserves newer edits', async () =
   await settleJob(last)
   assert.equal(await get(key, 'queue'), undefined)
 })
+
+test('an uncloneable late record rolls back all earlier writes', async () => {
+  const id = crypto.randomUUID()
+  await assert.rejects(
+    atomic([
+      ['files', id, new Blob(['photo'])],
+      ['photos', id, { invalid: () => {} }],
+    ]),
+  )
+  assert.equal(await get(id, 'files'), undefined)
+  assert.equal(await get(id, 'photos'), undefined)
+})

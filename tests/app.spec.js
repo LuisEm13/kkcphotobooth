@@ -171,13 +171,19 @@ test('capture, retake, download, gallery, print and export', async ({
   const contents = await JSZip.loadAsync(
     await readFile(await (await zip).path()),
   )
-  expect(contents.file(/^Raw Photos\/.*\.png$/)).toHaveLength(2)
+  expect(
+    contents.file(/^KKC-Christmas-Photos\/Raw Photos\/.*\.png$/),
+  ).toHaveLength(2)
   expect(contents.file(/\.jpg$/)).toHaveLength(1)
   const stored = await Promise.all(
-    contents.file(/^Raw Photos\/.*\.png$/).map((f) => f.async('nodebuffer')),
+    contents
+      .file(/^KKC-Christmas-Photos\/Raw Photos\/.*\.png$/)
+      .map((f) => f.async('nodebuffer')),
   )
   expect(stored.some((file) => file.equals(originalBytes))).toBe(true)
-  expect(contents.file(/^Framed Photos\/.*\.jpg$/)).toHaveLength(1)
+  expect(
+    contents.file(/^KKC-Christmas-Photos\/Framed Photos\/.*\.jpg$/),
+  ).toHaveLength(1)
   page.on('dialog', (d) => d.accept())
   await button(page, 'Delete selected').click()
   await expect(page.getByText('No photos to show.')).toBeVisible()
@@ -524,7 +530,9 @@ test('simulated cloud pairs, queues offline, resumes once, and renders a QR down
   const zip = await JSZip.loadAsync(
     await readFile(await (await exportEvent).path()),
   )
-  expect(zip.file(/^Raw Photos\/.+\.png$/)).toHaveLength(1)
+  expect(zip.file(/^KKC-Christmas-Photos\/Raw Photos\/.+\.png$/)).toHaveLength(
+    1,
+  )
   await context.setOffline(false)
   await page.setViewportSize({ width: 375, height: 812 })
   await page.goto(origin + '/download/share#' + token)

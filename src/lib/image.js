@@ -17,7 +17,22 @@ export function encode(c, type = 'image/jpeg', quality = 0.95) {
     ),
   )
 }
-export async function decode(file) {
+// Reuse decoded shots while their Blob is reachable (retakes and filter changes).
+// Do not pin high-resolution images after a session ends.
+const images = new WeakMap()
+export function decode(file) {
+  if (!(file instanceof Blob)) return readImage(file)
+  if (!images.has(file))
+    images.set(
+      file,
+      readImage(file).catch((e) => {
+        images.delete(file)
+        throw e
+      }),
+    )
+  return images.get(file)
+}
+async function readImage(file) {
   if (!file) return null
   const image = new Image(),
     url = typeof file === 'string' ? file : URL.createObjectURL(file)
@@ -42,12 +57,18 @@ export async function check(file, png = false) {
         ? 'Choose a PNG up to 12 MB.'
         : 'Choose a PNG, JPEG or WebP up to 12 MB.',
     )
-  if (
-    png &&
-    new DataView(await file.slice(0, 8).arrayBuffer()).getUint32(0) !==
-      0x89504e47
-  )
-    throw Error('Invalid PNG.')
+  if (png) {
+    const header = new DataView(await file.slice(0, 24).arrayBuffer())
+    if (
+      header.byteLength !== 24 ||
+      header.getUint32(0) !== 0x89504e47 ||
+      header.getUint32(4) !== 0x0d0a1a0a ||
+      header.getUint32(12) !== 0x49484452
+    )
+      throw Error('Invalid PNG.')
+    if (!validSize(header.getUint32(16), header.getUint32(20)))
+      throw Error('PNG exceeds the allowed dimensions or 24 megapixels.')
+  }
   const image = await decode(file)
   if (!validSize(image.naturalWidth, image.naturalHeight))
     throw Error(
@@ -192,7 +213,11 @@ export const extension = (file) => (file.type === 'image/png' ? '.png' : '.jpg')
 export async function originalFile(file, format) {
   if (file.type === (format === 'PNG' ? 'image/png' : 'image/jpeg')) return file
   const c = await compose({ raw: true }, [file])
-  return encode(c, format === 'PNG' ? 'image/png' : 'image/jpeg', 0.98)
+  try {
+    return await encode(c, format === 'PNG' ? 'image/png' : 'image/jpeg', 0.98)
+  } finally {
+    c.width = 0
+  }
 }
 export function download(file, name) {
   const a = document.createElement('a')

@@ -1,3 +1,4 @@
+import { useEffect, useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Camera, Settings, WifiOff } from 'lucide-react'
 import { useBooth } from '../context'
@@ -12,7 +13,48 @@ export default function Welcome() {
     navigate = useNavigate(),
     bg = useURL(s.background),
     logo = useURL(s.logo)
+  const starting = useRef(false)
+  const [update, showUpdate] = useState(false)
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return
+    let active = true,
+      registration,
+      worker
+    const check = () => {
+      if (
+        active &&
+        navigator.serviceWorker.controller &&
+        (registration?.waiting || worker?.state === 'installed')
+      )
+        showUpdate(true)
+    }
+    const watch = () => {
+      worker?.removeEventListener('statechange', check)
+      worker = registration.installing
+      worker?.addEventListener('statechange', check)
+      check()
+    }
+    navigator.serviceWorker.ready
+      .then((r) => {
+        if (!active) return
+        registration = r
+        r.addEventListener('updatefound', watch)
+        watch()
+      })
+      .catch(report)
+    return () => {
+      active = false
+      worker?.removeEventListener('statechange', check)
+      registration?.removeEventListener('updatefound', watch)
+    }
+  }, [report])
   function start() {
+    if (starting.current) return
+    if (draft && !draft.saved && draft.shots.some(Boolean)) {
+      navigate(draft.stage === 'preview' ? '/preview' : '/photobooth')
+      return
+    }
+    starting.current = true
     unlock()
     if (s.kiosk && !full) fullscreen()
     if (draft?.saved) remove(draft.id, 'drafts').catch(report)
@@ -51,6 +93,15 @@ export default function Welcome() {
             />
           ))}
         </div>
+      )}
+      {update && (
+        <button
+          className="toast"
+          role="status"
+          onClick={() => showUpdate(false)}
+        >
+          Update available. After the event, close all booth tabs and reopen. ×
+        </button>
       )}
       <div className="tools">
         {!online && (

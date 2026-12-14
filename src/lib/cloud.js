@@ -15,9 +15,55 @@ const url = import.meta.env.VITE_SUPABASE_URL?.trim().replace(/\/$/, ''),
   apiKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()
 export const cloud = Boolean(url && apiKey)
 let adminToken = ''
+let supportsThumbnails = false
+const links = new Map()
+const pendingThumbs = new Map()
+function remember(key, url) {
+  if (!url) return
+  if (links.size >= 256) links.delete(links.keys().next().value)
+  links.set(key, { url, until: Date.now() + 140000 })
+}
+function cached(key) {
+  const link = links.get(key)
+  return link && link.until > Date.now() ? link.url : null
+}
+function thumbURL(id) {
+  if (!pendingThumbs.size) setTimeout(flushThumbs, 16)
+  return new Promise((resolve, reject) => {
+    const tasks = pendingThumbs.get(id) || []
+    tasks.push({ resolve, reject })
+    pendingThumbs.set(id, tasks)
+  })
+}
+async function flushThumbs() {
+  const session = adminToken
+  const batch = [...pendingThumbs].slice(0, 16)
+  for (const [id] of batch) pendingThumbs.delete(id)
+  if (pendingThumbs.size) setTimeout(flushThumbs, 16)
+  if (!batch.length) return
+  try {
+    const { files } = await api('thumbnails', { ids: batch.map(([id]) => id) })
+    if (!session || session !== adminToken)
+      throw Error('Unlock management again.')
+    for (const [id, tasks] of batch)
+      for (const task of tasks) {
+        if (files[id]) task.resolve(files[id])
+        else task.reject(Error('Thumbnail unavailable. Refresh the gallery.'))
+      }
+  } catch (e) {
+    for (const [, tasks] of batch) for (const task of tasks) task.reject(e)
+  }
+}
 export const managing = () => Boolean(adminToken)
 export const localFields = [
   'device',
+  'cameraAspect',
+  'cameraOrientation',
+  'mirror',
+  'paper',
+  'orientation',
+  'duplicate',
+  'kiosk',
   'resolution',
   'backup',
   'saveRaw',
@@ -25,6 +71,13 @@ export const localFields = [
   'fullscreen',
 ]
 export const setAdminToken = (value) => {
+  if (adminToken !== value) {
+    links.clear()
+    supportsThumbnails = false
+    for (const tasks of pendingThumbs.values())
+      for (const task of tasks) task.reject(Error('Management locked.'))
+    pendingThumbs.clear()
+  }
   adminToken = value
 }
 export const notify = () => window.dispatchEvent(new Event('booth-data'))
@@ -60,7 +113,7 @@ export async function api(action, data = {}, files = {}, progress) {
     req.setRequestHeader('apikey', apiKey)
     if (secret) req.setRequestHeader('x-device', secret)
     if (admin) req.setRequestHeader('x-admin', admin)
-    req.timeout = 60000
+    req.timeout = Object.keys(files).length ? 90000 : 20000
     req.responseType = 'json'
     if (progress)
       req.upload.onprogress = (e) =>
@@ -74,7 +127,7 @@ export async function api(action, data = {}, files = {}, progress) {
         req.status === 403 &&
         req.response?.error === 'Unlock management again.'
       ) {
-        adminToken = ''
+        setAdminToken('')
         window.dispatchEvent(new Event('admin-lock'))
       }
       if (req.status === 401 && secret && !admin) {
@@ -82,9 +135,12 @@ export async function api(action, data = {}, files = {}, progress) {
         window.dispatchEvent(new Event('revoked'))
       }
       reject(
-        Error(
-          req.response?.error ||
-            'Supabase request failed (' + req.status + '). Please retry.',
+        Object.assign(
+          Error(
+            req.response?.error ||
+              'Supabase request failed (' + req.status + '). Please retry.',
+          ),
+          { status: req.status },
         ),
       )
     }
@@ -106,10 +162,13 @@ export async function pair(code) {
   else throw Error('Invalid or expired station setup link.')
   await navigator.storage?.persist?.().catch(() => {})
 }
-export async function blob(url) {
+export async function blob(url, signal) {
   const res = await fetch(url, {
     cache: 'no-store',
-    signal: AbortSignal.timeout(30000),
+    signal:
+      signal && AbortSignal.any
+        ? AbortSignal.any([signal, AbortSignal.timeout(30000)])
+        : AbortSignal.timeout(30000),
   })
   if (!res.ok) throw Error('Image unavailable. Refresh and try again.')
   return res.blob()
@@ -138,6 +197,8 @@ export async function loadConfig(trusted, report, known) {
   let after = result.next
   while (after) {
     const page = await api(action, { versions, after })
+    if (page.next === after || page.revision !== result.revision)
+      throw Error('Frames changed during refresh. Will retry.')
     result.frames.push(...page.frames)
     after = page.next
   }
@@ -182,15 +243,25 @@ export async function loadConfig(trusted, report, known) {
     delete f.url
     frames.push(f)
   }
-  return { settings, frames, revision: complete ? result.revision : null }
+  return {
+    settings,
+    settingsVersion: result.settingsVersion,
+    frames,
+    revision: complete ? result.revision : null,
+  }
 }
 // Remote metadata stays in memory for this unlocked view, never in a
 // visiting administrator's IndexedDB. Local files and jobs are independent.
 export async function refreshGallery() {
   const remote = []
+  const session = adminToken
   let after = null
   do {
-    const { items } = await api('gallery', { after })
+    const { items, thumbnails } = await api('gallery', { after })
+    if (!session || session !== adminToken) throw Error('Management locked.')
+    supportsThumbnails = !!thumbnails
+    if (items.length === 200 && after === items.at(-1).id)
+      throw Error('Gallery page did not advance. Retry.')
     remote.push(...items)
     after = items.length === 200 ? items.at(-1).id : null
   } while (after)
@@ -199,20 +270,43 @@ export async function refreshGallery() {
 export async function getFile(p, small = false) {
   const file = small ? p.thumb : await get(p.id, 'files')
   if (file) return file
-  return blob((await api('file', { id: p.id, small })).url)
+  const key = (small ? 'thumb:' : 'photo:') + p.id
+  const session = adminToken
+  let url = cached(key)
+  if (!url) {
+    url =
+      small && supportsThumbnails
+        ? await thumbURL(p.id)
+        : (await api('file', { id: p.id, small })).url
+    if (!session || session !== adminToken)
+      throw Error('Unlock management again.')
+    remember(key, url)
+  }
+  try {
+    return await blob(url)
+  } catch (e) {
+    links.delete(key)
+    throw e
+  }
 }
 // Sign only the next small batch. Long exports need fresh URLs and must
 // revalidate the administrator session before each subsequent batch.
-export async function* exportFiles(items) {
+export async function* exportFiles(items, signal) {
+  const session = adminToken
   for (let offset = 0; offset < items.length; offset += 16) {
+    signal?.throwIfAborted()
     const batch = items.slice(offset, offset + 16)
     const local = await Promise.all(batch.map((p) => get(p.id, 'files')))
-    const ids = batch.filter((_, i) => !local[i]).map((p) => p.id)
+    const reuse = batch.map((p) => cached('photo:' + p.id))
+    const ids = batch.filter((_, i) => !local[i] && !reuse[i]).map((p) => p.id)
     const { files } = ids.length
       ? await api('exportFiles', { ids })
       : { files: {} }
     for (const [i, p] of batch.entries()) {
-      yield [p, local[i] || (await blob(files[p.id]))]
+      signal?.throwIfAborted()
+      if (session !== adminToken) throw Error('Management locked.')
+      if (files[p.id]) remember('photo:' + p.id, files[p.id])
+      yield [p, local[i] || (await blob(reuse[i] || files[p.id], signal))]
     }
   }
 }
@@ -224,8 +318,11 @@ async function processJob(job, settings) {
     const p = await get(id, 'photos')
     if (!p || p.status === 'Uploaded') return
     if (p.original && settings.uploadRaw === false)
-      throw Error(
-        'Raw uploads are disabled. The original remains on this station.',
+      throw Object.assign(
+        Error(
+          'Raw uploads are disabled. The original remains on this station.',
+        ),
+        { status: 403 },
       )
     const { thumb, ...data } = p
     const local = await get(id, 'files')
@@ -238,10 +335,16 @@ async function processJob(job, settings) {
     if (photo) data.size = photo.size
     const captures = (await get('captures:' + id, 'files')) || []
     if (!photo || !thumb || captures.length !== (p.captureCount || 0))
-      throw Error('Local photo files are missing. Check the station backup.')
+      throw Object.assign(
+        Error('Local photo files are missing. Check the station backup.'),
+        { status: 422 },
+      )
     if (photo.size > 12000000)
-      throw Error(
-        'This image exceeds the 12 MB upload limit. You can still download it locally.',
+      throw Object.assign(
+        Error(
+          'This image exceeds the 12 MB upload limit. You can still download it locally.',
+        ),
+        { status: 413 },
       )
     progress.set(id, 0)
     changed()
@@ -258,6 +361,8 @@ async function processJob(job, settings) {
         changed()
       },
     )
+    if (!Number.isFinite(Date.parse(result.expires)))
+      throw Error('Upload could not be confirmed. Retry sync.')
     await atomic([
       [
         'photos',
@@ -294,10 +399,17 @@ async function processJob(job, settings) {
   } else if (action === 'settings') {
     const { logo, background, ...data } = job.settings
     for (const k of localFields) delete data[k]
-    await api(action, data, { logo, background }, (n) => {
-      progress.set(id, n)
-      changed()
-    })
+    const result = await api(
+      action,
+      { ...data, settingsVersion: job.settingsVersion, mutation: job.revision },
+      { logo, background },
+      (n) => {
+        progress.set(id, n)
+        changed()
+      },
+    )
+    if (result.settingsVersion)
+      await put('settingsVersion', result.settingsVersion)
   } else if (action === 'delete') {
     await api('delete', { id })
     await atomic([
@@ -319,21 +431,25 @@ export function sync(force = false) {
       pending.some((j) => j.action === 'upload') && !!(await credential())
     if (!canUpload && !adminToken) return
     const settings = (await get('config'))?.settings || defaults
-    const done = new Set()
-    while (true) {
-      const jobs = (await list('queue')).sort((a, b) => a.time - b.time)
-      const job = jobs.find(
-        (j) =>
-          !done.has(j.revision) &&
-          (j.action === 'upload' ? canUpload : adminToken) &&
-          (force ||
-            (!j.next
-              ? !j.deferred || settings.sync
-              : settings.sync && j.next < Date.now())),
+    const quotaBlocked = pending.some((j) => j.quotaBlocked)
+    // One snapshot per pass, recheck the revision before processing each key.
+    // New jobs trigger another pass. Don't clone a whole queue per photo.
+    for (const candidate of pending.sort((a, b) => a.time - b.time)) {
+      if (!navigator.onLine) break
+      if (candidate.conflict) continue
+      if (candidate.action === 'upload' ? !canUpload : !adminToken) continue
+      if (candidate.action === 'upload' && !force && quotaBlocked) continue
+      if (
+        !force &&
+        (candidate.paused ||
+          (candidate.next
+            ? !settings.sync || candidate.next > Date.now()
+            : candidate.deferred && !settings.sync))
       )
-      if (!job) break
+        continue
+      const job = await get(candidate.key, 'queue')
+      if (job?.revision !== candidate.revision) continue
       const { id } = job
-      done.add(job.revision)
       progress.set(id, 0)
       changed()
       try {
@@ -345,7 +461,15 @@ export function sync(force = false) {
           ...job,
           error: e.message,
           attempts,
-          next: Date.now() + Math.min(300000, 5000 * 2 ** attempts),
+          conflict: e.status === 412,
+          quotaBlocked: e.status === 507 && job.action === 'upload',
+          paused: [400, 401, 403, 404, 410, 412, 413, 415, 422, 507].includes(
+            e.status,
+          ),
+          next:
+            Date.now() +
+            Math.min(300000, 5000 * 2 ** Math.min(6, attempts)) *
+              (0.8 + Math.random() * 0.4),
         })
         if (job.action === 'upload') {
           const p = await get(id, 'photos')
@@ -356,6 +480,13 @@ export function sync(force = false) {
               'photos',
             )
         }
+        if (
+          e.status === 401 ||
+          e.status === 429 ||
+          e.status === 507 ||
+          !e.status
+        )
+          break
       } finally {
         progress.delete(id)
         changed()
@@ -387,6 +518,8 @@ export function enqueue(action, id, extra = {}) {
   ]
 }
 export async function deletePhoto(p) {
+  links.delete('photo:' + p.id)
+  links.delete('thumb:' + p.id)
   if (working) await working
   const latest = await get(p.id, 'photos')
   if (!latest) {

@@ -81,6 +81,8 @@ export const defaults = {
   change: true,
   device: '',
   resolution: 2160,
+  cameraAspect: 'Auto',
+  cameraOrientation: 'Auto',
   mirror: true,
   countdown: 5,
   delay: 1.5,

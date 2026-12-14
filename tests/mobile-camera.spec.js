@@ -150,6 +150,16 @@ test('the filter screen can open an unlisted rear lens by facing mode', async ({
   await studio(page, 'limited', true)
   await expect(page.getByText('Choose a filter')).toBeVisible()
   await expect(button(page, back)).toBeInViewport({ ratio: 1 })
+  await expect
+    .poll(() =>
+      page.locator('.feed canvas').evaluate((c) => {
+        const [r, g, b, a] = c
+          .getContext('2d')
+          .getImageData(c.width / 2, c.height / 2, 1, 1).data
+        return a === 255 && r > g && r > b
+      }),
+    )
+    .toBe(true)
   await page.screenshot({ path: 'test-results/mobile-filter-switch.png' })
   await button(page, back).click()
   await expect(button(page, front)).toBeVisible()

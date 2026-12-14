@@ -3,8 +3,13 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { Provider } from './context'
 import Welcome from './pages/Welcome'
-import { Booth } from './pages/Booth'
-import { GuestDownload, Preview } from './pages/Preview'
+import GuestDownload from './pages/GuestDownload'
+const Booth = lazy(() =>
+  import('./pages/Booth').then((m) => ({ default: m.Booth })),
+)
+const Preview = lazy(() =>
+  import('./pages/Preview').then((m) => ({ default: m.Preview })),
+)
 import './style.css'
 import './navidad.css'
 const Management = lazy(() => import('./pages/Management'))

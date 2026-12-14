@@ -19,14 +19,20 @@ import {
 } from 'lucide-react'
 import { useBooth } from '../context'
 import { Field, useURL } from '../components/UI'
-import { fileKeys, list, get, put, remove, atomic } from '../lib/store'
+import {
+  settleJob,
+  fileKeys,
+  list,
+  get,
+  put,
+  remove,
+  atomic,
+} from '../lib/store'
 import {
   api,
   cloud,
   getFile,
-  exportFiles,
   progress,
-  blob,
   deletePhoto,
   refreshGallery,
   notify,
@@ -38,7 +44,6 @@ import {
   photoKind,
   photoStats,
   mergePhotos,
-  zipPath,
   groupName,
 } from '../lib/gallery'
 import { bytes, token } from '../lib/model'
@@ -255,9 +260,44 @@ function metrics(photos, frames, s) {
     },
   }
 }
+function LocalStorageStatus() {
+  const [space, setSpace] = useState(null)
+  useEffect(() => {
+    navigator.storage
+      ?.estimate?.()
+      .then(({ quota, usage }) => {
+        if (quota) setSpace({ quota, usage })
+      })
+      .catch(() => {})
+  }, [])
+  if (!space) return null
+  const { quota, usage } = space
+  return (
+    <small role="status" className={usage >= quota * 0.8 ? 'danger' : ''}>
+      Browser storage · {bytes(usage)} of {bytes(quota)} estimated.{' '}
+      {usage >= quota * 0.8 ? 'Export a backup now.' : ''}
+    </small>
+  )
+}
 function Library({ page }) {
-  const { frames, s, report, jobs, online, tell, change } = useBooth(),
-    nav = useNavigate()
+  const { frames, s, report, jobs, online, tell, change, refreshConfig } =
+    useBooth()
+  async function resolveConflict(job) {
+    if (
+      !confirm(
+        'Discard the pending event settings from this device and load the latest shared settings? Saved photos and frames are kept.',
+      )
+    )
+      return
+    try {
+      await settleJob(job)
+      notify()
+      await refreshConfig(true)
+    } catch (e) {
+      report(e)
+    }
+  }
+  const nav = useNavigate()
   const [local, set] = useState([]),
     [remote, setRemote] = useState([]),
     [missing, setMissing] = useState(new Map()),
@@ -271,19 +311,27 @@ function Library({ page }) {
     [local, remote, missing],
   )
   useEffect(() => {
+    let active = true,
+      timer
     const read = async () => {
-      set((await list('photos')).sort((a, b) => b.created - a.created))
-      setDrafts(
-        (await list('drafts')).filter((x) => !x.saved && x.shots.some(Boolean)),
-      )
+      const rows = await list('photos')
+      if (active) set(rows)
+      if (page !== '/gallery') {
+        const drafts = await list('drafts')
+        if (active)
+          setDrafts(drafts.filter((x) => !x.saved && x.shots.some(Boolean)))
+      }
+      return rows
     }
-    const load = () => read().catch(report)
-    load()
+    const load = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => read().catch(report), 120)
+    }
+    const initial = read()
     window.addEventListener('booth-data', load)
-    let active = true
     if (cloud && online) {
       loadRemote(true)
-      list('photos')
+      initial
         .then(async (prior) => {
           const rows = await refreshGallery()
           const present = new Set(rows.map((p) => p.id))
@@ -303,21 +351,30 @@ function Library({ page }) {
         .finally(() => {
           if (active) loadRemote(false)
         })
-    }
-    navigator.mediaDevices
-      ?.enumerateDevices()
-      .then((d) =>
-        status(
-          d.some((x) => x.kind === 'videoinput') ? 'Detected' : 'Not detected',
-        ),
-      )
-      .catch(() => status('Check permissions'))
+    } else initial.catch(report)
+    if (page === '/dashboard')
+      navigator.mediaDevices
+        ?.enumerateDevices()
+        .then((d) =>
+          status(
+            d.some((x) => x.kind === 'videoinput')
+              ? 'Detected'
+              : 'Not detected',
+          ),
+        )
+        .catch(() => status('Check permissions'))
     return () => {
       active = false
+      clearTimeout(timer)
       window.removeEventListener('booth-data', load)
     }
-  }, [report, online, refresh])
-  const { total, capacity, summary, detail } = metrics(photos, frames, s)
+  }, [report, online, refresh, page])
+  const exporting = useRef(null)
+  useEffect(() => () => exporting.current?.abort(), [])
+  const { total, capacity, summary, detail } = useMemo(
+    () => metrics(photos, frames, s),
+    [photos, frames, s],
+  )
   const gallery = page === '/gallery',
     storage = page === '/storage',
     percent = Math.floor((100 * total) / capacity)
@@ -349,38 +406,23 @@ function Library({ page }) {
         update((n) => n + 1)
       } else {
         work('Preparing export…')
-        const { default: Zip } = await import('jszip'),
-          zip = new Zip()
-        let i = 0
-        for await (const [p, image] of exportFiles(items)) {
-          work('Exporting ' + ++i + ' / ' + items.length)
-          zip.file(zipPath(p, extension(image)), image)
-          if (p.captureCount) {
-            const local = await get('captures:' + p.id, 'files')
-            for (let index = 0; index < p.captureCount; index++) {
-              const capture =
-                local?.[index] ||
-                (await blob(
-                  (await api('file', { id: p.id, capture: index })).url,
-                ))
-              zip.file('captures/' + p.id + '/' + (index + 1) + '.jpg', capture)
-            }
-          }
-        }
-        download(
-          await zip.generateAsync({
-            type: 'blob',
-            streamFiles: true,
-            compression: 'STORE',
-          }),
-          'KKC-photos.zip',
-        )
+        const controller = new AbortController()
+        exporting.current = controller
+        const { exportPhotos } = await import('../lib/export')
+        const parts = await exportPhotos(items, controller.signal, work)
+        if (parts > 1)
+          tell(
+            'Prepared ' +
+              parts +
+              ' ZIP files. Check that your browser allowed every download.',
+          )
       }
     } catch (e) {
-      report(e)
+      if (e.name !== 'AbortError') report(e)
     } finally {
+      exporting.current = null
       work('')
-      notify()
+      if (action === 'delete') notify()
     }
   }
   async function upload() {
@@ -456,6 +498,7 @@ function Library({ page }) {
             {bytes(total)} of {bytes(capacity)}
           </h3>
           <progress value={Math.min(total, capacity)} max={capacity} />
+          <LocalStorageStatus />
           <p>
             Application-level estimate including uploaded photos, thumbnails,
             event assets and frames. Pending frame and asset changes may affect
@@ -512,11 +555,19 @@ function Library({ page }) {
               <small>Local backups only · Supabase not configured</small>
             )}
           </div>
-          {jobs.slice(0, 12).map((j) => (
-            <p key={j.key}>
-              {j.action} · {j.id.slice(0, 8)} · {j.error || 'Pending Sync'}
-            </p>
-          ))}
+          {[...jobs]
+            .sort((a, b) => Number(!!b.conflict) - Number(!!a.conflict))
+            .slice(0, 12)
+            .map((j) => (
+              <p key={j.key}>
+                {j.action} · {j.id.slice(0, 8)} · {j.error || 'Pending Sync'}{' '}
+                {j.conflict && (
+                  <button disabled={!online} onClick={() => resolveConflict(j)}>
+                    Use latest shared settings
+                  </button>
+                )}
+              </p>
+            ))}
           {drafts.map((d) => (
             <div className="row draft-actions" key={d.id}>
               <span>
@@ -545,7 +596,16 @@ function Library({ page }) {
           ))}
         </section>
       )}
-      {busy && <b role="status">{busy}</b>}
+      {busy && (
+        <div className="row">
+          <b role="status">{busy}</b>
+          {exporting.current && (
+            <button onClick={() => exporting.current?.abort()}>
+              Cancel export
+            </button>
+          )}
+        </div>
+      )}
       {!storage && (
         <Gallery
           {...{
@@ -571,10 +631,15 @@ function Gallery({
   refresh,
   setRemote,
 }) {
+  const cards = useRef(null)
+  function paginate(n) {
+    go(n)
+    cards.current?.scrollIntoView({ block: 'start' })
+  }
   const [tab, setTab] = useState('all')
   const [filterOpen, showFilters] = useState(false)
   const [exportOpen, showExports] = useState(false)
-  const { counts } = photoStats(photos)
+  const { counts } = useMemo(() => photoStats(photos), [photos])
   const [q, query] = useState(''),
     [date, day] = useState(''),
     [frame, choose] = useState(''),
@@ -583,17 +648,19 @@ function Gallery({
     [ids, select] = useState([]),
     [preview, view] = useState(null)
   const { report, tell, s } = useBooth()
-  const items = photos.filter(
-    (p) =>
-      (tab === 'all' || photoKind(p) === tab) &&
-      (!date || new Date(p.created).toLocaleDateString('sv-SE') === date) &&
-      (!frame || frame === frameLabel(p)) &&
-      (p.id + ' ' + p.name + ' ' + p.status)
-        .toLowerCase()
-        .includes(q.toLowerCase()),
-  )
-  if (order === 'Oldest') items.reverse()
-  if (order === 'Largest') items.sort((a, b) => b.size - a.size)
+  const items = useMemo(() => {
+    const search = q.trim().toLowerCase()
+    const filtered = photos.filter(
+      (p) =>
+        (tab === 'all' || photoKind(p) === tab) &&
+        (!date || new Date(p.created).toLocaleDateString('sv-SE') === date) &&
+        (!frame || frame === frameLabel(p)) &&
+        (p.id + ' ' + p.name + ' ' + p.status).toLowerCase().includes(search),
+    )
+    if (order === 'Oldest') filtered.reverse()
+    if (order === 'Largest') filtered.sort((a, b) => b.size - a.size)
+    return filtered
+  }, [photos, tab, q, date, frame, order])
   const selected = new Set(ids)
   const chosen = items.filter((p) => selected.has(p.id))
   const current = Math.min(page, Math.max(0, Math.ceil(items.length / 16) - 1))
@@ -761,7 +828,7 @@ function Gallery({
         </>
       )}
       {!busy && !items.length && <p>No photos to show.</p>}
-      <div className="cards gallery-cards">
+      <div ref={cards} className="cards gallery-cards">
         {items
           .slice(current * 16, current * 16 + (gallery ? 16 : 4))
           .map((p) => (
@@ -842,13 +909,13 @@ function Gallery({
       </div>
       {gallery && items.length > 16 && (
         <div className="row pagination">
-          <button disabled={!current} onClick={() => go(current - 1)}>
+          <button disabled={!current} onClick={() => paginate(current - 1)}>
             Previous
           </button>
           {current + 1} / {Math.ceil(items.length / 16)}
           <button
             disabled={(current + 1) * 16 >= items.length}
-            onClick={() => go(current + 1)}
+            onClick={() => paginate(current + 1)}
           >
             Next
           </button>

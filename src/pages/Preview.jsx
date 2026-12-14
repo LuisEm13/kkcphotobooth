@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Navigate, useNavigate, useParams, useLocation } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
 import {
   Download,
   Printer,
@@ -26,16 +26,7 @@ import {
 } from '../lib/image'
 import { catalog } from '../lib/frames'
 import { atomic, get, remove } from '../lib/store'
-import {
-  api,
-  blob,
-  cloud,
-  enqueue,
-  notify,
-  sync,
-  progress,
-  getFile,
-} from '../lib/cloud'
+import { cloud, enqueue, notify, sync, progress, getFile } from '../lib/cloud'
 export const photoLink = (token) => location.origin + '/download/share#' + token
 export function Share({ p }) {
   const { online, report } = useBooth()
@@ -51,7 +42,12 @@ export function Share({ p }) {
   if (p.status === 'Uploaded' && p.token && Date.parse(p.expires) > Date.now())
     return (
       <div className="stack items-center">
-        <QRCodeSVG value={photoLink(p.token)} size={208} marginSize={4} />
+        <QRCodeSVG
+          value={photoLink(p.token)}
+          style={{ width: 'min(248px,70vw)', height: 'auto' }}
+          size={248}
+          marginSize={4}
+        />
         <strong>Scan to download</strong>
         <small>
           Available until {new Date(p.expires).toLocaleDateString()}
@@ -125,14 +121,19 @@ function Review() {
     setResult(null)
     setError('')
     async function prepare() {
-      const c = await compose(f, d.shots, d.filter, s.event, d.mirrors)
+      const c = f.raw
+        ? await decode(d.shots[0])
+        : await compose(f, d.shots, d.filter, s.event, d.mirrors)
+      if (cancelled) return
       const blob = f.raw ? d.shots[0] : await optimize(c, s.quality)
       if (!cancelled) {
         setResult(c)
         setFile(blob)
       }
     }
-    prepare().catch((e) => setError('Image processing failed. ' + e.message))
+    prepare().catch((e) => {
+      if (!cancelled) setError('Image processing failed. ' + e.message)
+    })
     return () => {
       cancelled = true
     }
@@ -230,7 +231,12 @@ function Review() {
   }
   function edit(stage, retake = null, all = false) {
     if (busy) return
-    const editing = { frame: f, shots: d.shots, filter: d.filter }
+    const editing = {
+      frame: f,
+      shots: d.shots,
+      filter: d.filter,
+      mirrors: d.mirrors,
+    }
     change({ ...d, stage, editing, retake, shots: all ? [] : d.shots })
     nav('/photobooth', { replace: true })
   }
@@ -434,69 +440,6 @@ function Review() {
     </main>
   )
 }
-export function GuestDownload() {
-  const { s } = useBooth()
-  const { token: path } = useParams(),
-    { hash } = useLocation(),
-    token = path === 'share' ? hash.slice(1) : path,
-    [file, set] = useState(),
-    [error, fail] = useState(''),
-    url = useURL(file)
-  useEffect(() => {
-    let current = true
-    set(null)
-    fail('')
-    if (!/^[a-f0-9]{64}$/.test(token)) {
-      fail('Invalid download link.')
-      return
-    }
-    api('redeem', { token })
-      .then((r) => blob(r.url))
-      .then((file) => {
-        if (current) set(file)
-      })
-      .catch((e) => {
-        if (current) fail(e.message)
-      })
-    return () => {
-      current = false
-    }
-  }, [token])
-  return (
-    <main className="guest guest-download stack items-center justify-center">
-      {s.theme === 'Christmas' ? (
-        <img
-          className="download-mark"
-          width="120"
-          src="/navidad/pascua.webp"
-          alt="Pascua de Navidad"
-        />
-      ) : (
-        <img width="120" src="/camera.svg" alt="" />
-      )}
-      <h2>KKC Photo Booth</h2>
-      <h3>Merry Christmas!</h3>
-      {file ? (
-        <>
-          <img className="final" src={url} alt="Your photo" />
-          <button
-            className="primary"
-            onClick={() => download(file, 'KKC-Christmas' + extension(file))}
-          >
-            <Download /> Download Photo
-          </button>
-        </>
-      ) : error ? (
-        <>
-          <p>{error}</p>
-          <button onClick={() => location.reload()}>Try again</button>
-        </>
-      ) : (
-        'Preparing your download…'
-      )}
-    </main>
-  )
-}
 export function GalleryPhoto({ photo, close, photos, view }) {
   const associated = photos.filter(
     (p) => p.id !== photo.id && photo.session && p.session === photo.session,
@@ -512,11 +455,14 @@ export function GalleryPhoto({ photo, close, photos, view }) {
     { s } = useBooth(),
     [printing, print] = useState(false)
   useEffect(() => {
-    let current = true
     const exit = (e) => {
       if (e.key === 'Escape') close()
     }
     window.addEventListener('keydown', exit)
+    return () => window.removeEventListener('keydown', exit)
+  }, [close])
+  useEffect(() => {
+    let current = true
     if (!file && !loadError)
       getFile(photo)
         .then((value) => {
@@ -527,9 +473,8 @@ export function GalleryPhoto({ photo, close, photos, view }) {
         })
     return () => {
       current = false
-      window.removeEventListener('keydown', exit)
     }
-  }, [photo, close, file, loadError])
+  }, [photo, file, loadError])
   return (
     <div
       className="modal gallery-preview"

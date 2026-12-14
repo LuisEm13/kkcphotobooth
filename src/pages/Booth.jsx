@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { ArrowRight, Camera, Check, FlipHorizontal } from 'lucide-react'
 import { useBooth } from '../context'
-import { Head, Mini } from '../components/UI'
+import { Head, Mini, useURL } from '../components/UI'
 import { useCamera, CameraControls, capture } from '../components/Camera'
 import {
   filters,
@@ -120,7 +120,13 @@ export function Booth() {
 }
 function Studio({ back, next, go, frame: f }) {
   const { s, draft, change, report } = useBooth(),
-    cam = useCamera(s.device, s.resolution, draft.cameraChoice),
+    cam = useCamera(
+      s.device,
+      s.resolution,
+      draft.cameraChoice,
+      s.cameraAspect,
+      s.cameraOrientation,
+    ),
     d = { ...draft, frame: f }
   const choosing = !f.raw && d.stage === 'filter',
     indices = d.retake != null ? [d.retake] : missing(f, d.shots),
@@ -138,8 +144,24 @@ function Studio({ back, next, go, frame: f }) {
     mini = useRef(),
     run = useRef(0),
     locked = useRef(false),
+    writing = useRef(false),
     samples = useRef({}),
     video = cam.video
+  const heldURL = useURL(f.raw ? hold?.shot : null)
+  const [artwork, setArtwork] = useState(null)
+  useEffect(() => {
+    if (!f.file) return
+    let active = true
+    decode(f.file)
+      .then((image) => {
+        if (active) setArtwork({ source: f.file, image })
+      })
+      .catch(report)
+    return () => {
+      active = false
+    }
+  }, [f.file, report])
+  const overlay = artwork?.source === f.file ? artwork?.image : null
   const active = hold?.index ?? nextIndex,
     multi = f.slots.length > 1,
     p = f.slots[active],
@@ -149,33 +171,22 @@ function Studio({ back, next, go, frame: f }) {
         ? p.w / p.h
         : f.width / f.height
   useEffect(() => {
+    if (f.raw || !cam.stream || (f.file && !overlay)) return
     let stop = false,
       raf,
       last = 0
     async function setup() {
-      const overlay = await decode(f.file),
-        photos = f.raw ? [] : await Promise.all(d.shots.map(decode)),
+      const photos = multi ? await Promise.all(d.shots.map(decode)) : [],
         still = await decode(hold?.shot)
+      let samplesAt = 0
       function render(time) {
         if (stop || !main.current) return
-        raf = requestAnimationFrame(render)
-        if (time - last < 33) return
+        if (!still) raf = requestAnimationFrame(render)
+        if (!still && (time - last < 33 || document.hidden)) return
         last = time
         const v = still || video.current
         if (!v || (!still && v.readyState < 2)) return
         const flip = mirror
-        if (f.raw) {
-          const c = main.current
-          const ctx = c.getContext('2d')
-          ctx.save()
-          if (flip) {
-            ctx.translate(c.width, 0)
-            ctx.scale(-1, 1)
-          }
-          ctx.drawImage(v, 0, 0, c.width, c.height)
-          ctx.restore()
-          return
-        }
         if (multi) {
           const c = main.current
           drawPhoto(
@@ -211,7 +222,8 @@ function Studio({ back, next, go, frame: f }) {
             flip,
             d.mirrors,
           )
-        if (choosing)
+        if (choosing && time - samplesAt >= 125) {
+          samplesAt = time
           for (const [filter, c] of Object.entries(samples.current))
             if (c)
               drawPhoto(
@@ -221,8 +233,9 @@ function Studio({ back, next, go, frame: f }) {
                 filter,
                 flip,
               )
+        }
       }
-      if (!stop) raf = requestAnimationFrame(render)
+      if (!stop) render(performance.now())
     }
     setup().catch(report)
     return () => {
@@ -241,13 +254,17 @@ function Studio({ back, next, go, frame: f }) {
     choosing,
     video,
     multi,
+    cam.stream,
+    overlay,
     report,
   ])
   useEffect(() => {
     const cancel = () => {
       run.current++
-      locked.current = false
-      setBusy(false)
+      if (!writing.current) {
+        locked.current = false
+        setBusy(false)
+      }
       setCount(0)
       setHold(null)
       setFlash(false)
@@ -256,10 +273,20 @@ function Studio({ back, next, go, frame: f }) {
     const hide = () => {
       if (document.hidden) cancel()
     }
+    const warn = (e) => {
+      if (locked.current) {
+        e.preventDefault()
+        e.returnValue = ''
+      }
+    }
+    window.addEventListener('beforeunload', warn)
+    window.addEventListener('pagehide', cancel)
     document.addEventListener('visibilitychange', hide)
     const generation = run
     return () => {
       generation.current++
+      window.removeEventListener('beforeunload', warn)
+      window.removeEventListener('pagehide', cancel)
       document.removeEventListener('visibilitychange', hide)
     }
   }, [cam.stream])
@@ -272,21 +299,33 @@ function Studio({ back, next, go, frame: f }) {
       shots = d.shots.slice(),
       mirrors = [...(d.mirrors || [])]
     const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(ms, 0)))
+    const interrupted = () => run.current !== id || document.hidden
     try {
       for (const i of indices) {
         const end = performance.now() + s.countdown * 1000
-        for (let n = s.countdown; n > 0; n--) {
-          if (run.current !== id) return
-          setCount(n)
-          if (s.beep) tone(s.volume, n === 1 ? 980 : 680)
-          await wait(end - performance.now() - (n - 1) * 1000)
+        let last = 0
+        while (!interrupted()) {
+          const remaining = end - performance.now()
+          if (remaining <= 0) break
+          const n = Math.ceil(remaining / 1000)
+          if (n !== last) {
+            last = n
+            setCount(n)
+            if (s.beep) tone(s.volume, n === 1 ? 980 : 680)
+          }
+          await wait(remaining - (n - 1) * 1000)
         }
-        if (run.current !== id) return
+        if (interrupted()) return
+        if (performance.now() - end > 1250)
+          throw Error('Countdown paused. Tap Take Photo when ready.')
         setCount(0)
-        if (s.shutter) shutter(s.volume)
-        if (s.flash) setFlash(true)
-        const shot = await capture(video.current)
-        if (run.current !== id) return
+        // Once the pixels have been copied, always commit them even if the
+        // tab is hidden or the camera disconnects during PNG encoding.
+        writing.current = true
+        const shot = await capture(video.current, false, () => {
+          if (s.shutter) shutter(s.volume)
+          if (s.flash) setFlash(true)
+        })
         shots[i] = shot
         mirrors[i] = !f.raw && mirror
         await change(
@@ -299,22 +338,24 @@ function Studio({ back, next, go, frame: f }) {
           },
           { requireStorage: true },
         )
-        if (run.current !== id) return
+        if (interrupted()) return
+        writing.current = false
         setHold({ shot, index: i })
-        await wait(130)
-        if (run.current !== id) return
+        await wait(120)
+        if (interrupted()) return
         setFlash(false)
         await wait(
-          i === indices.at(-1) ? 600 : Math.max(50, s.delay * 1000 - 130),
+          i === indices.at(-1) ? 260 : Math.max(50, s.delay * 1000 - 120),
         )
-        if (run.current !== id) return
+        if (interrupted()) return
         setHold(null)
       }
       go('preview', { shots, mirrors, retake: null, editing: null })
     } catch (e) {
       report(e)
     } finally {
-      if (run.current === id) {
+      if (run.current === id || writing.current) {
+        writing.current = false
         locked.current = false
         setBusy(false)
         setFlash(false)
@@ -347,7 +388,6 @@ function Studio({ back, next, go, frame: f }) {
           {f.name}
         </p>
       )}
-      <video ref={video} muted playsInline className="source" />
       <div className="viewfinder">
         <div
           className="feed"
@@ -361,18 +401,44 @@ function Studio({ back, next, go, frame: f }) {
               'dvh)',
           }}
         >
-          <canvas
-            ref={main}
-            style={{ visibility: cam.stream ? 'visible' : 'hidden' }}
-            width={Math.round(1360 * Math.min(1, ratio))}
-            height={Math.round(1360 * Math.min(1, 1 / ratio))}
+          <video
+            ref={video}
+            muted
+            playsInline
+            className={f.raw ? 'native-feed' : 'source'}
+            style={
+              f.raw
+                ? {
+                    visibility: cam.stream ? 'visible' : 'hidden',
+                    transform: mirror ? 'scaleX(-1)' : 'none',
+                  }
+                : undefined
+            }
           />
+          {heldURL && (
+            <img
+              className="absolute inset-0 w-full h-full object-contain"
+              alt=""
+              src={heldURL}
+              style={{ transform: mirror ? 'scaleX(-1)' : 'none' }}
+            />
+          )}
+          {!f.raw && (
+            <canvas
+              ref={main}
+              style={{ visibility: cam.stream ? 'visible' : 'hidden' }}
+              width={Math.round(1360 * Math.min(1, ratio))}
+              height={Math.round(1360 * Math.min(1, 1 / ratio))}
+            />
+          )}
           {count > 0 && (
             <b className="count" key={count}>
               {count}
             </b>
           )}
-          {!cam.stream && <Camera className="waiting" />}
+          {(!cam.stream || (f.file && !overlay)) && (
+            <Camera className="waiting" />
+          )}
         </div>
         {multi && !choosing && (
           <canvas
@@ -432,13 +498,15 @@ function Studio({ back, next, go, frame: f }) {
         ) : (
           <button
             className="primary"
-            disabled={!cam.stream || busy}
-            onClick={start}
+            disabled={busy || (!cam.stream && !!indices.length)}
+            onClick={indices.length ? start : next}
           >
             <Camera />{' '}
             {busy
               ? 'Capturing…'
-              : 'Take Photo' + (indices.length > 1 ? 's' : '')}
+              : !indices.length
+                ? 'Review photos'
+                : 'Take Photo' + (indices.length > 1 ? 's' : '')}
           </button>
         )}
       </div>

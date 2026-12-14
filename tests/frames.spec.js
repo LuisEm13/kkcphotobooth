@@ -239,3 +239,46 @@ test('cloud PNGs merge with layouts, reuse cached artwork and fall back when rem
       throw Error('No layout fallback')
   })
 })
+
+test('large transparent PNG retains its size, file and separate frame ID', async ({
+  page,
+}) => {
+  await page.goto(setup)
+  await expect(page.getByText(/station is ready/)).toBeVisible()
+  await page.goto('/frames')
+  await unlock(page)
+  const path = 'public/frames/Pascua-de-Navidad-Square.png'
+  const meta = await sharp(path).metadata()
+  const count = await page.getByRole('article').count()
+  await page.locator('input[type=file]').setInputFiles(path)
+  await expect(page.getByLabel('Output width')).toHaveValue(String(meta.width))
+  await expect(page.getByLabel('Output height')).toHaveValue(
+    String(meta.height),
+  )
+  await page.getByLabel('Frame name').fill('Large PNG test')
+  await page.getByText('Save frame', { exact: true }).click()
+  await expect(page.getByRole('article')).toHaveCount(count + 1)
+  expect(
+    await page.evaluate(
+      async (path) => {
+        const { get } = await import('/src/lib/store.js')
+        const original = await (await fetch(path)).blob()
+        const frame = (await get('config')).frames.find(
+          (f) => f.name === 'Large PNG test',
+        )
+        const digest = async (b) =>
+          String(
+            new Uint8Array(
+              await crypto.subtle.digest('SHA-256', await b.arrayBuffer()),
+            ),
+          )
+        return (
+          frame.file.size > 4000000 &&
+          frame.thumbnail.size < frame.file.size &&
+          (await digest(original)) === (await digest(frame.file))
+        )
+      },
+      path.replace('public', ''),
+    ),
+  ).toBe(true)
+})

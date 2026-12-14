@@ -59,7 +59,8 @@ export default defineConfig(({ mode }) => {
             if (
               key &&
               req.method === 'POST' &&
-              req.headers.origin === 'http://localhost:' + server.httpServer.address().port &&
+              req.headers.origin ===
+                'http://localhost:' + server.httpServer.address().port &&
               ['::1', '127.0.0.1', '::ffff:127.0.0.1'].includes(
                 req.socket.remoteAddress,
               ) &&
@@ -80,6 +81,7 @@ export default defineConfig(({ mode }) => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,woff2,svg,webp,png}'],
           navigateFallback: '/index.html',
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 4500000,
         },
         manifest: {

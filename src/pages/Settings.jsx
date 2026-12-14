@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
+import { get } from '../lib/store'
+import { useDraft } from '../lib/useDraft'
 import { Link } from 'react-router-dom'
 import { useBooth } from '../context'
 import { Field, useURL, Fullscreen, Mini } from '../components/UI'
@@ -103,7 +105,28 @@ function Asset({ name, file, set }) {
 }
 export default function SettingsPage() {
   const { s, enabled, save, report, preferred } = useBooth(),
-    [edits, edit] = useState({})
+    [edits, edit] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const clearDraft = useDraft(
+    'settings-draft',
+    edits && Object.keys(edits).length ? edits : null,
+    report,
+  )
+  useEffect(() => {
+    let active = true
+    get('settings-draft')
+      .then((saved) => {
+        if (active) edit(saved || {})
+      })
+      .catch((e) => {
+        report(e)
+        if (active) edit({})
+      })
+    return () => {
+      active = false
+    }
+  }, [report])
+  if (!edits) return null
   const choice = enabled.find((f) => f.id === edits.frame) || preferred
   const values = { ...s, ...edits, frame: choice.id, layout: choice.layout }
   function set(k, v) {
@@ -113,137 +136,162 @@ export default function SettingsPage() {
     <form
       onSubmit={(e) => {
         e.preventDefault()
+        if (saving) return
+        setSaving(true)
         save(values)
-          .then(() => edit({}))
+          .then(async () => {
+            await clearDraft()
+            edit({})
+          })
           .catch(report)
+          .finally(() => setSaving(false))
       }}
       className="stack settings-form"
       id="booth-settings"
     >
-      {groups.map(([title, ...fields]) => (
-        <section key={title} className="panel stack">
-          <h3>{title}</h3>
-          {fields.some(([k]) => typeof values[k] !== 'boolean') ||
-          title === 'Camera' ||
-          title === 'Capture mode' ? (
-            <div
-              className={title === 'Capture mode' ? 'mode-fields' : 'fields'}
-            >
-              {fields
-                .filter(([k]) => typeof values[k] !== 'boolean')
-                .map(([k, label, type, max, step]) => (
-                  <Field
-                    key={k}
-                    label={label}
-                    type={
-                      typeof type === 'number'
-                        ? 'number'
-                        : Array.isArray(type)
-                          ? 'text'
-                          : type
-                    }
-                    required={k !== 'date'}
-                    min={typeof type === 'number' ? type : undefined}
-                    max={max}
-                    step={step || 1}
-                    options={Array.isArray(type) ? type : null}
-                    value={values[k]}
-                    onChange={(v) => set(k, v)}
-                    maxLength={90}
-                  />
-                ))}
-              {title === 'Event' && (
-                <div className="asset-fields">
-                  {['logo', 'background'].map((k) => (
-                    <Asset
+      {Object.keys(edits).length > 0 && (
+        <div className="row">
+          <small>Unsaved changes on this device</small>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={async () => {
+              if (confirm('Discard unsaved settings?')) {
+                await clearDraft()
+                edit({})
+              }
+            }}
+          >
+            Discard changes
+          </button>
+        </div>
+      )}
+      <fieldset disabled={saving} className="stack min-w-0">
+        {groups.map(([title, ...fields]) => (
+          <section key={title} className="panel stack">
+            <h3>{title}</h3>
+            {fields.some(([k]) => typeof values[k] !== 'boolean') ||
+            title === 'Camera' ||
+            title === 'Capture mode' ? (
+              <div
+                className={title === 'Capture mode' ? 'mode-fields' : 'fields'}
+              >
+                {fields
+                  .filter(([k]) => typeof values[k] !== 'boolean')
+                  .map(([k, label, type, max, step]) => (
+                    <Field
                       key={k}
-                      name={k}
-                      file={values[k]}
-                      set={(v) =>
-                        edit({
-                          ...edits,
-                          [k]: v,
-                          [k + 'Version']: crypto.randomUUID(),
-                        })
+                      label={label}
+                      type={
+                        typeof type === 'number'
+                          ? 'number'
+                          : Array.isArray(type)
+                            ? 'text'
+                            : type
                       }
+                      required={k !== 'date'}
+                      min={typeof type === 'number' ? type : undefined}
+                      max={max}
+                      step={step || 1}
+                      options={Array.isArray(type) ? type : null}
+                      value={values[k]}
+                      onChange={(v) => set(k, v)}
+                      maxLength={90}
                     />
                   ))}
-                </div>
-              )}
-              {title === 'Capture mode' && (
-                <>
-                  <label>
-                    Preferred capture mode
-                    <select
-                      value={choice.id}
-                      onChange={(e) => set('frame', e.target.value)}
-                    >
-                      {frameGroups(enabled).map(
-                        ([title, frames]) =>
-                          frames.length > 0 && (
-                            <optgroup key={title} label={title}>
-                              {frames.map((f) => (
-                                <option key={f.id} value={f.id}>
-                                  {f.name} · {frameDetails(f)}
-                                </option>
-                              ))}
-                            </optgroup>
-                          ),
-                      )}
-                    </select>
-                  </label>
-                  <div className="example">
-                    <Mini frame={choice} />
+                {title === 'Event' && (
+                  <div className="asset-fields">
+                    {['logo', 'background'].map((k) => (
+                      <Asset
+                        key={k}
+                        name={k}
+                        file={values[k]}
+                        set={(v) =>
+                          edit((prev) => ({
+                            ...prev,
+                            [k]: v,
+                            [k + 'Version']: crypto.randomUUID(),
+                          }))
+                        }
+                      />
+                    ))}
                   </div>
-                  <Link className="btn" to="/frames">
-                    Manage available frames
-                  </Link>
-                </>
-              )}
-              {title === 'Camera' && <CameraSettings s={values} set={set} />}
-              {title === 'Sound' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    unlock()
-                    tone(values.volume)
-                  }}
-                >
-                  Test sound
-                </button>
-              )}
-            </div>
-          ) : null}
-          {fields.some(([k]) => typeof values[k] === 'boolean') && (
-            <div className="toggle-fields">
-              {fields
-                .filter(([k]) => typeof values[k] === 'boolean')
-                .map(([k, label]) => (
-                  <label key={k}>
-                    <input
-                      type="checkbox"
-                      checked={values[k]}
-                      onChange={(e) => set(k, e.target.checked)}
-                    />
-                    {label}
-                  </label>
-                ))}
-            </div>
-          )}
-          {title === 'Storage' && (
-            <small>
-              Trusted stations keep the original PNG locally by default. Cloud
-              copies use full-resolution JPEG. Local backup options apply only
-              to this browser. Unsynced files stay here until uploaded.
-            </small>
-          )}
-          {title === 'Kiosk' && (
-            <div onClick={(e) => e.preventDefault()}>
-              <Fullscreen />
-            </div>
-          )}
-        </section>
-      ))}
+                )}
+                {title === 'Capture mode' && (
+                  <>
+                    <label>
+                      Preferred capture mode
+                      <select
+                        value={choice.id}
+                        onChange={(e) => set('frame', e.target.value)}
+                      >
+                        {frameGroups(enabled).map(
+                          ([title, frames]) =>
+                            frames.length > 0 && (
+                              <optgroup key={title} label={title}>
+                                {frames.map((f) => (
+                                  <option key={f.id} value={f.id}>
+                                    {f.name} · {frameDetails(f)}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            ),
+                        )}
+                      </select>
+                    </label>
+                    <div className="example">
+                      <Mini frame={choice} />
+                    </div>
+                    <Link className="btn" to="/frames">
+                      Manage available frames
+                    </Link>
+                  </>
+                )}
+                {title === 'Camera' && <CameraSettings s={values} set={set} />}
+                {title === 'Sound' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlock()
+                      tone(values.volume)
+                    }}
+                  >
+                    Test sound
+                  </button>
+                )}
+              </div>
+            ) : null}
+            {fields.some(([k]) => typeof values[k] === 'boolean') && (
+              <div className="toggle-fields">
+                {fields
+                  .filter(([k]) => typeof values[k] === 'boolean')
+                  .map(([k, label]) => (
+                    <label key={k}>
+                      <input
+                        type="checkbox"
+                        checked={values[k]}
+                        onChange={(e) => set(k, e.target.checked)}
+                      />
+                      {label}
+                    </label>
+                  ))}
+              </div>
+            )}
+            {title === 'Storage' && (
+              <small>
+                Trusted stations keep the original PNG locally by default. Cloud
+                copies use full-resolution JPEG. Local backup options apply only
+                to this browser. Unsynced files stay here until uploaded.
+              </small>
+            )}
+            {title === 'Kiosk' && (
+              <div onClick={(e) => e.preventDefault()}>
+                <Fullscreen />
+              </div>
+            )}
+          </section>
+        ))}
+      </fieldset>
     </form>
   )
 }

@@ -81,7 +81,19 @@ test('unpaired phone unlocks management, edits shared settings, browses linked o
   await page.getByLabel('Event name').fill('Remote Christmas')
   await button(page, 'Save Settings').click()
   await expect.poll(() => shared.event).toBe('Remote Christmas')
-  for (const key of ['device', 'resolution', 'backup', 'saveRaw'])
+  for (const key of [
+    'device',
+    'resolution',
+    'cameraAspect',
+    'cameraOrientation',
+    'mirror',
+    'paper',
+    'orientation',
+    'duplicate',
+    'kiosk',
+    'backup',
+    'saveRaw',
+  ])
     expect(shared).not.toHaveProperty(key)
   await page.getByRole('link', { name: 'Photo Gallery' }).click()
   await button(page, 'Framed Photos 1').click()
@@ -108,9 +120,15 @@ test('unpaired phone unlocks management, edits shared settings, browses linked o
   const archive = await JSZip.loadAsync(
     await readFile(await (await zip).path()),
   )
-  expect(archive.file(/^Raw Photos\/.*jpg$/)).toHaveLength(3)
-  expect(archive.file(/^Framed Photos\/.*jpg$/)).toHaveLength(1)
-  expect(archive.file(/^Unclassified\/.*jpg$/)).toHaveLength(1)
+  expect(
+    archive.file(/^KKC-Christmas-Photos\/Raw Photos\/.*jpg$/),
+  ).toHaveLength(3)
+  expect(
+    archive.file(/^KKC-Christmas-Photos\/Framed Photos\/.*jpg$/),
+  ).toHaveLength(1)
+  expect(
+    archive.file(/^KKC-Christmas-Photos\/Unclassified\/.*jpg$/),
+  ).toHaveLength(1)
   page.on('dialog', (d) => d.accept())
   await page.getByTitle('Delete photo').first().click()
   await expect(button(page, 'Raw Photos 2')).toBeVisible()
@@ -344,4 +362,74 @@ test('station authorization and password changes are separate controls on an unp
   await button(page, 'Change administrator password').click()
   await expect(page.getByLabel('Administrator password')).toBeVisible()
   expect(rotated).toBe(true)
+})
+
+test('501 remote photos use paged metadata, batched thumbnails and cached links', async ({
+  page,
+}) => {
+  const photos = Array.from({ length: 501 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    name: 'Photo ' + i,
+    photoType: i % 2 ? 'raw' : 'framed',
+    status: 'Uploaded',
+    size: 512,
+    created: Date.now() - i * 1000,
+  }))
+  let pages = 0,
+    full = 0
+  const batches = []
+  await mock(page, (action, d) => {
+    if (action === 'adminStatus') return { setup: false }
+    if (action === 'adminUnlock') return { session: 'e'.repeat(64) }
+    if (action === 'config' || action === 'public')
+      return { settings: {}, frames: [] }
+    if (action === 'gallery') {
+      pages++
+      const i = photos.findIndex((p) => p.id === d.after) + 1
+      return { items: photos.slice(i, i + 200), thumbnails: true }
+    }
+    if (action === 'thumbnails') {
+      batches.push(d.ids)
+      return {
+        files: Object.fromEntries(
+          d.ids.map((id) => [id, 'https://kkc.invalid/thumb/' + id]),
+        ),
+      }
+    }
+    if (action === 'file') full++
+  })
+  await page.goto(origin + '/gallery')
+  await unlock(page)
+  await expect(button(page, 'All Photos 501')).toBeVisible()
+  await expect(button(page, 'Raw Photos 250')).toBeVisible()
+  await expect(page.locator('article')).toHaveCount(16)
+  await expect(page.locator('article img').first()).toHaveAttribute(
+    'src',
+    /^blob:/,
+  )
+  await page.locator('article input[type=checkbox]').first().check()
+  await button(page, 'Next').click()
+  await expect(page.locator('article img').first()).toHaveAttribute(
+    'src',
+    /^blob:/,
+  )
+  await button(page, 'Previous').click()
+  await expect(
+    page.locator('article input[type=checkbox]').first(),
+  ).toBeChecked()
+  await expect(page.locator('article img').first()).toHaveAttribute(
+    'src',
+    /^blob:/,
+  )
+  expect(pages).toBe(3)
+  expect(full).toBe(0)
+  expect(batches.some((ids) => ids.length > 1)).toBe(true)
+  expect(batches.flat().length).toBe(new Set(batches.flat()).size)
+  console.log(
+    'Gallery signing requests',
+    batches.length,
+    'for',
+    batches.flat().length,
+    'visible thumbnails',
+  )
 })

@@ -216,6 +216,7 @@ Deno.test(
       'upload',
       'gallery',
       'exportFiles',
+      'thumbnails',
       'renew',
       'settings',
       'delete',
@@ -303,6 +304,17 @@ Deno.test(
     const config = await (await call('public')).json()
     assert.equal(config.frames.length, 1)
     assert.equal(config.settings.device, undefined)
+    const stale = await call('settings', {
+      event: 'Old settings',
+      frame: frameId,
+      countdown: 3,
+      limit: 1000,
+      quality: 0.9,
+      days: 2,
+      settingsVersion: '2025-01-01T00:00:00.000Z',
+      mutation: crypto.randomUUID(),
+    })
+    assert.equal(stale.status, 412)
     assert.ok(config.frames[0].url.includes('frame.png'))
     const first = storedFrame?.storage_path
     const edit = { ...data, version: crypto.randomUUID(), name: 'Renamed' }
@@ -348,6 +360,12 @@ Deno.test(
     assert.equal((await call('upload', data, files, device)).status, 200)
     assert.equal(photo?.photo_type, 'framed')
     assert.equal(photo?.session_id, id)
+    const thumbs = await call('thumbnails', { ids: [id] })
+    assert.equal(thumbs.status, 200)
+    const links = await thumbs.json()
+    assert.ok(links.files[id].endsWith(photo?.thumbnail_path))
+    assert.notEqual(photo?.storage_path, photo?.thumbnail_path)
+    assert.equal((await call('thumbnails', { ids: [id, id] })).status, 400)
     assert.equal(
       uploads.filter((p) => p.endsWith('/framed/' + id + '/' + id + '.jpg'))
         .length,
@@ -386,6 +404,12 @@ Deno.test(
     assert.equal((await call('upload', raw, files, device)).status, 200)
     assert.equal(photo?.photo_type, 'raw')
     assert.equal(photo?.session_id, id)
+    const thumbs = await call('thumbnails', { ids: [raw.id] })
+    assert.equal(thumbs.status, 200)
+    const links = await thumbs.json()
+    assert.ok(links.files[raw.id].endsWith(photo?.thumbnail_path))
+    assert.notEqual(photo?.storage_path, photo?.thumbnail_path)
+    assert.equal((await call('thumbnails', { ids: [id, id] })).status, 400)
     assert.ok(
       uploads.some((p) => p.endsWith('/raw/' + id + '/' + raw.id + '.png')),
     )

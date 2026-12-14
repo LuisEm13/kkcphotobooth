@@ -20,6 +20,7 @@ import {
 import { Field, Mini, position, useURL } from '../components/UI'
 import { TestCamera, capture } from '../components/Camera'
 import { useBooth } from '../context'
+import { useDraft } from '../lib/useDraft'
 import {
   slot,
   scaleFrame,
@@ -360,11 +361,7 @@ function Workspace({ initial }) {
   const i = Math.min(idx, f.slots.length - 1),
     p = f.slots[i],
     key = 'editor-' + f.id
-  useEffect(() => {
-    if (saving) return
-    const t = setTimeout(() => put(key, f).catch(report), 280)
-    return () => clearTimeout(t)
-  }, [f, key, report, saving])
+  const clearDraft = useDraft(key, f === initial ? null : f, report)
   function push(value) {
     undo.current = [...undo.current.slice(-59), value]
     redo.current = []
@@ -485,7 +482,7 @@ function Workspace({ initial }) {
           : [...frames, updated],
         [updated],
       )
-      await remove(key)
+      await clearDraft()
       finishDraft()
     } catch (e) {
       report(e)
@@ -811,7 +808,8 @@ function Workspace({ initial }) {
             </label>
             <button
               onClick={async () => {
-                await remove(key)
+                if (!confirm('Discard your unsaved frame changes?')) return
+                await clearDraft()
                 finishDraft()
               }}
             >

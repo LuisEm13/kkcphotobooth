@@ -12,7 +12,18 @@ if (publicKey) publishable.push(publicKey)
 const db = createClient(
   Deno.env.get('SUPABASE_URL')!,
   secrets.default || Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
-  { auth: { persistSession: false, autoRefreshToken: false } },
+  {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: {
+      fetch: (input, init) =>
+        fetch(input, {
+          ...init,
+          signal: init?.signal
+            ? AbortSignal.any([init.signal, AbortSignal.timeout(30000)])
+            : AbortSignal.timeout(30000),
+        }),
+    },
+  },
 )
 class Failure extends Error {
   constructor(
@@ -151,7 +162,6 @@ const eventFields = new Set([
   'layout',
   'lock',
   'change',
-  'mirror',
   'countdown',
   'delay',
   'retake',
@@ -172,11 +182,7 @@ const eventFields = new Set([
   'sync',
   'limit',
   'days',
-  'paper',
-  'orientation',
-  'duplicate',
   'printing',
-  'kiosk',
   'autoReturn',
   'timeout',
   'logoVersion',
@@ -238,11 +244,12 @@ async function handle(req: Request) {
   if (action === 'redeem') {
     check(validToken(d.token), 'Invalid download link.', 404)
     await limit('redeem-' + (await hash(ip)), 30)
+    const digest = await hash(d.token)
     const row = unwrap(
       await db
         .from('photos')
         .select('storage_path,download_expires_at,is_original,guest_download')
-        .eq('download_token_hash', await hash(d.token))
+        .eq('download_token_hash', digest)
         .maybeSingle(),
     )
     check(row && row.guest_download !== false, 'Invalid download link.', 404)
@@ -265,7 +272,7 @@ async function handle(req: Request) {
       'This QR link has expired. Ask the event operator for a new one.',
       410,
     )
-    await limit('link-' + (await hash(d.token)), 8)
+    await limit('link-' + digest, 8)
     const ttl = Math.min(
       90,
       Math.floor((Date.parse(row.download_expires_at) - Date.now()) / 1000),
@@ -479,14 +486,24 @@ async function handle(req: Request) {
     ).version
     if (!d.after && d.revision === revision) return { unchanged: true }
     const config = unwrap(
-      await db.from('settings').select('*').eq('id', 1).maybeSingle(),
+      await db
+        .from('settings')
+        .select('additional_settings,logo_path,background_path,updated_at')
+        .eq('id', 1)
+        .maybeSingle(),
     )
     const settings = { ...config?.additional_settings }
     eventSettings(settings)
     if (action === 'public') {
       delete settings.limit
     }
-    let query = db.from('frames').select('*').order('id').limit(100)
+    let query = db
+      .from('frames')
+      .select(
+        'id,name,file_size,width,height,layout_type,slot_configuration,is_active,decoration,storage_path',
+      )
+      .order('id')
+      .limit(100)
     if (d.after) {
       check(validId(d.after))
       query = query.gt('id', d.after)
@@ -502,6 +519,7 @@ async function handle(req: Request) {
             d.versions?.[f.id] !== f.decoration.version),
       )
       .map((f) => f.storage_path)
+    const requested = new Set(paths)
     const signed = new Map<string, string>()
     if (paths.length) {
       const urls = unwrap(
@@ -535,12 +553,13 @@ async function handle(req: Request) {
           d.versions?.[f.id] === f.decoration.version,
         unavailable:
           !!f.storage_path &&
-          paths.includes(f.storage_path) &&
+          requested.has(f.storage_path) &&
           !signed.has(f.storage_path),
       })
     }
     return {
       revision,
+      settingsVersion: config?.updated_at,
       settings,
       frames,
       next: page.length === 100 ? page.at(-1)?.id : null,
@@ -551,6 +570,13 @@ async function handle(req: Request) {
     }
   }
   if (action === 'settings') {
+    const expected = d.settingsVersion,
+      mutation = d.mutation
+    if (mutation !== undefined) check(validId(mutation))
+    if (expected !== undefined)
+      check(
+        typeof expected === 'string' && Number.isFinite(Date.parse(expected)),
+      )
     eventSettings(d)
     check(
       typeof d.event === 'string' &&
@@ -579,18 +605,28 @@ async function handle(req: Request) {
     const before = unwrap(
       await db
         .from('settings')
-        .select('logo_path,background_path,additional_settings')
+        .select(
+          'logo_path,background_path,additional_settings,updated_at,default_frame_id',
+        )
         .eq('id', 1)
         .maybeSingle(),
     )
+    if (mutation && before?.additional_settings?.mutation === mutation) {
+      return { ok: true, settingsVersion: before.updated_at }
+    }
+    const conflict =
+      'Event settings changed on another device. Review the pending edit in Storage.'
+    if (expected) check(before?.updated_at === expected, conflict, 412)
     async function asset(key: 'logo' | 'background') {
       if (!form.has(key)) return null
-      const path = key + 's/event'
+      const previous =
+        before?.[key === 'logo' ? 'logo_path' : 'background_path']
+      const path = mutation ? key + 's/' + mutation : key + 's/event'
       if (
         before?.[key === 'logo' ? 'logo_path' : 'background_path'] &&
         before.additional_settings[key + 'Version'] === d[key + 'Version']
       )
-        return path
+        return previous
       const { file } = await image(form, key, [
         'image/jpeg',
         'image/png',
@@ -602,61 +638,93 @@ async function handle(req: Request) {
     const logo_path = await asset('logo'),
       background_path = await asset('background')
     const ref = await frameRef(d.frame)
-    unwrap(
-      await db.from('settings').upsert({
-        id: 1,
-        event_name: d.event,
-        event_date: d.date || null,
-        welcome_message: d.message,
-        countdown_duration: d.countdown,
-        capture_delay: d.delay,
-        default_frame_id: ref,
-        default_layout: d.layout,
-        camera_preferences: {},
-        mirror_mode: d.mirror,
-        shutter_sound_enabled: d.shutter,
-        countdown_sound_enabled: d.beep,
-        flash_enabled: d.flash,
-        automatic_upload_enabled: d.upload,
-        image_quality: d.quality,
-        selected_theme: d.theme,
-        logo_path,
-        background_path,
-        kiosk_mode_enabled: d.kiosk,
-        qr_expiration_days: d.days,
-        additional_settings: d,
-        asset_bytes: ['logo', 'background'].reduce((sum, key) => {
-          const part = form.get(key)
-          return sum + (part instanceof File ? part.size : 0)
-        }, 0),
-        updated_at: now(),
-      }),
+    const record = {
+      id: 1,
+      event_name: d.event,
+      event_date: d.date || null,
+      welcome_message: d.message,
+      countdown_duration: d.countdown,
+      capture_delay: d.delay,
+      default_frame_id: ref,
+      default_layout: d.layout,
+      camera_preferences: {},
+      shutter_sound_enabled: d.shutter,
+      countdown_sound_enabled: d.beep,
+      flash_enabled: d.flash,
+      automatic_upload_enabled: d.upload,
+      image_quality: d.quality,
+      selected_theme: d.theme,
+      logo_path,
+      background_path,
+      qr_expiration_days: d.days,
+      additional_settings: { ...d, mutation },
+      asset_bytes: ['logo', 'background'].reduce((sum, key) => {
+        const part = form.get(key)
+        return sum + (part instanceof File ? part.size : 0)
+      }, 0),
+      updated_at: now(),
+    }
+    // Serialize edits against the version the operator actually loaded.
+    const saved = unwrap(
+      await (
+        before
+          ? db
+              .from('settings')
+              .update(record)
+              .eq('id', 1)
+              .eq('updated_at', before.updated_at)
+          : db.from('settings').insert(record)
+      ).select('updated_at'),
     )
-    unwrap(await db.rpc('kkc_default', { chosen: ref }))
+    if (!saved.length) {
+      // A concurrent save won. Its immutable asset paths must not be removed.
+      const latest = unwrap(
+        await db
+          .from('settings')
+          .select('additional_settings,updated_at')
+          .eq('id', 1)
+          .single(),
+      )
+      if (mutation && latest.additional_settings?.mutation === mutation)
+        return { ok: true, settingsVersion: latest.updated_at }
+      const unused = [logo_path, background_path].filter(
+        (p) => mutation && p?.endsWith('/' + mutation),
+      ) as string[]
+      if (unused.length) unwrap(await db.storage.from('assets').remove(unused))
+      throw new Failure(conflict, 412)
+    }
+    if (before?.default_frame_id !== ref)
+      unwrap(await db.rpc('kkc_default', { chosen: ref }))
     const obsolete = [
-      !logo_path && 'logos/event',
-      !background_path && 'backgrounds/event',
+      before?.logo_path !== logo_path && before?.logo_path,
+      before?.background_path !== background_path && before?.background_path,
     ].filter(Boolean) as string[]
     if (obsolete.length)
       unwrap(await db.storage.from('assets').remove(obsolete))
-    return { ok: true }
+    return { ok: true, settingsVersion: saved[0].updated_at }
   }
-  if (action === 'exportFiles') {
+  if (action === 'exportFiles' || action === 'thumbnails') {
+    const thumbs = action === 'thumbnails'
     check(
       Array.isArray(d.ids) &&
         d.ids.length > 0 &&
         d.ids.length <= 16 &&
-        d.ids.every(validId),
+        d.ids.every(validId) &&
+        new Set(d.ids).size === d.ids.length,
     )
     const rows = unwrap(
-      await db.from('photos').select('id,storage_path').in('id', d.ids),
+      await db
+        .from('photos')
+        .select('id,storage_path,thumbnail_path')
+        .in('id', d.ids),
     )
     check(
       rows.length === d.ids.length,
       'An image is no longer available. Refresh the gallery.',
       404,
     )
-    const paths = rows.map((p) => p.storage_path)
+    const paths = rows.map((p) => (thumbs ? p.thumbnail_path : p.storage_path))
+    check(paths.every(Boolean), 'Image unavailable.', 404)
     const signed = unwrap(
       await db.storage.from('photos').createSignedUrls(paths, 180),
     )
@@ -669,9 +737,7 @@ async function handle(req: Request) {
       404,
     )
     return {
-      files: Object.fromEntries(
-        rows.map((row) => [row.id, urls[row.storage_path]]),
-      ),
+      files: Object.fromEntries(rows.map((row, i) => [row.id, urls[paths[i]]])),
     }
   }
   if (action === 'gallery') {
@@ -688,6 +754,7 @@ async function handle(req: Request) {
     }
     const rows = unwrap(await query)
     return {
+      thumbnails: true,
       items: rows.map((p) => ({
         id: p.id,
         name: p.frame_name,

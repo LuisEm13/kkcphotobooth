@@ -72,7 +72,10 @@ export function Provider({ children }) {
           return
         if (start !== revision.current) return
         const next = { ...remote, privateConfig }
-        await put('config', next)
+        await atomic([
+          ['app', 'config', next],
+          ['app', 'settingsVersion', next.settingsVersion],
+        ])
         if (start === revision.current) {
           applied.current = { privateConfig, revision: remote.revision }
           setConfig(next)
@@ -87,7 +90,12 @@ export function Provider({ children }) {
   useEffect(() => {
     let allowed = false
     let checked = false
-    const update = () => list('queue').then(setJobs).catch(report)
+    const update = () =>
+      list('queue')
+        .then((next) =>
+          setJobs((prev) => (!prev.length && !next.length ? prev : next)),
+        )
+        .catch(report)
     const revoked = () => {
       setTrust(false)
       allowed = false
@@ -133,7 +141,11 @@ export function Provider({ children }) {
     }
     Object.entries(events).forEach(([k, v]) => window.addEventListener(k, v))
     const timer = setInterval(async () => {
-      if (cloud && navigator.onLine) {
+      if (
+        cloud &&
+        navigator.onLine &&
+        !location.pathname.startsWith('/download/')
+      ) {
         try {
           if (allowed && !(await credential())) {
             revoked()
@@ -145,8 +157,9 @@ export function Provider({ children }) {
           report(e)
         }
       }
-    }, 15000)
+    }, 30000)
     async function boot() {
+      if (location.pathname.startsWith('/download/')) return
       const code = setupCode()
       if (code) {
         history.replaceState(
@@ -232,7 +245,19 @@ export function Provider({ children }) {
     if (cloud) {
       for (const frame of updates)
         entries.push(enqueue('frame', frame.id, { frame }))
-      entries.push(enqueue('settings', 'event', { settings: config.settings }))
+      if ((!updates.length && !deleted.length) || preferred.id !== s.frame) {
+        const pending = await get('settings:event', 'queue')
+        if (pending?.conflict)
+          throw Error(
+            'Resolve the pending event settings in Storage before saving.',
+          )
+        entries.push(
+          enqueue('settings', 'event', {
+            settings: config.settings,
+            settingsVersion: await get('settingsVersion'),
+          }),
+        )
+      }
       for (const id of deleted) entries.push(enqueue('removeFrame', id))
     }
     await atomic(entries)
@@ -247,7 +272,12 @@ export function Provider({ children }) {
   }
   const change = useCallback(
     (d, { requireStorage, alreadySaved } = {}) => {
-      if (requireStorage) return put(d.id, d, 'drafts').then(() => setDraft(d))
+      if (requireStorage) {
+        // Keep the in-memory capture for review/download on quota failure.
+        return put(d.id, d, 'drafts')
+          .catch(report)
+          .then(() => setDraft((prev) => (prev?.id === d.id ? d : prev)))
+      }
       if (!d || d.id !== draft?.id) pin(d ? config : null)
       setDraft(d)
       if (!d) {
@@ -269,7 +299,10 @@ export function Provider({ children }) {
       tell('Fullscreen is unavailable in this browser.')
     }
   }
-  const enabled = frames.filter((f) => f.active && !f.removed)
+  const enabled = useMemo(
+    () => frames.filter((f) => f.active && !f.removed),
+    [frames],
+  )
   const preferred = preferredFrame(s, enabled)
   return (
     <Context.Provider
