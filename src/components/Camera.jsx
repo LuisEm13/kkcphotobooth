@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useSyncExternalStore } from 'react'
 import { RefreshCw, SwitchCamera } from 'lucide-react'
 import { canvas, encode } from '../lib/image'
 import { Field } from './UI'
@@ -12,10 +12,15 @@ function facingOf(track) {
   return track?.getSettings().facingMode || lens(track?.label)
 }
 
-function isTouchDevice() {
+const mobileView = matchMedia('(max-width: 1024px), (any-pointer: coarse)')
+function watchMobileView(update) {
+  mobileView.addEventListener('change', update)
+  return () => mobileView.removeEventListener('change', update)
+}
+function isMobileView() {
   return (
     navigator.maxTouchPoints > 0 ||
-    matchMedia('(any-pointer: coarse)').matches ||
+    mobileView.matches ||
     /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
   )
 }
@@ -180,25 +185,21 @@ export function useCamera(device, resolution, choice) {
   }
 }
 function LensSwitch({ cam, disabled, onSwitch }) {
+  // Mobile browsers can list only the active camera even when the opposite
+  // lens is available by facingMode. Use the list only for ID fallback.
   const devices = useVideoInputs(cam.stream)
-  if (devices === undefined || devices?.length === 1) return null
-  if (
-    !devices?.length &&
-    !navigator.mediaDevices.getSupportedConstraints?.().facingMode
-  )
-    return null
   const back = cam.facing !== 'environment'
   const facing = back ? 'environment' : 'user'
   const other = devices?.filter((d) => d.deviceId !== cam.activeId)
-  if (other?.length && other.every((d) => lens(d.label) === cam.facing))
-    return null
   const target =
     other?.find((d) => lens(d.label) === facing) ||
-    (other?.length === 1 && !lens(other[0].label) ? other[0] : null)
+    (cam.activeId && other?.length === 1 && !lens(other[0].label)
+      ? other[0]
+      : null)
   return (
     <button
       type="button"
-      className="subtle lens-switch"
+      className="lens-switch"
       title="Switch camera"
       aria-label={back ? 'Switch to back camera' : 'Switch to front camera'}
       disabled={disabled}
@@ -219,6 +220,7 @@ function LensSwitch({ cam, disabled, onSwitch }) {
 
 export function CameraControls({ cam, disabled, onSwitch }) {
   const { stream, video, retry, error, fallback } = cam
+  const mobile = useSyncExternalStore(watchMobileView, isMobileView)
   return (
     <div className="row justify-center camera-status">
       {error ? (
@@ -238,12 +240,13 @@ export function CameraControls({ cam, disabled, onSwitch }) {
             : 'Connecting camera…'}
         </small>
       )}
-      {stream && onSwitch && isTouchDevice() && (
+      {stream && onSwitch && mobile && (
         <LensSwitch cam={cam} disabled={disabled} onSwitch={onSwitch} />
       )}
       {stream && cam.switchFailed && (
         <small role="status">
-          Couldn’t switch cameras. Using the available camera.
+          {cam.facing === 'environment' ? 'Front' : 'Back'} camera unavailable.
+          Using the current camera.
         </small>
       )}
       {fallback && (

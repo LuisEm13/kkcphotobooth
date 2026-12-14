@@ -30,7 +30,12 @@ test('guest landing, management guard and mobile', async ({ page }) => {
   await expect(page.locator('.chosen')).toContainText('Raw Photo (No Frame)')
   await button(page, 'Continue').click()
   await expect(button(page, 'Take Photo')).toBeVisible()
+  await expect(button(page, 'Switch to back camera')).toBeInViewport({
+    ratio: 1,
+  })
   expect(await page.evaluate(() => document.body.scrollWidth)).toBe(390)
+  await page.setViewportSize({ width: 1366, height: 768 })
+  await expect(page.getByTitle('Switch camera')).toHaveCount(0)
   await page.goto('/download/bad')
   await expect(page.getByText('Invalid download link.')).toBeVisible()
 })

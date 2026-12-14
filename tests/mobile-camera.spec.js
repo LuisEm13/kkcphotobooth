@@ -18,7 +18,7 @@ async function studio(page, mode = 'normal', framed = false) {
     media.enumerateDevices = async () => [
       { kind: 'videoinput', deviceId: 'selfie', label: 'Front camera' },
       { kind: 'audioinput', deviceId: 'audio', label: 'Microphone' },
-      ...(mode === 'single'
+      ...(mode === 'single' || mode === 'limited'
         ? []
         : [{ kind: 'videoinput', deviceId: 'rear', label: 'Back camera' }]),
     ]
@@ -29,6 +29,8 @@ async function studio(page, mode = 'normal', framed = false) {
       const id =
         video.deviceId?.exact || (facing === 'environment' ? 'rear' : 'selfie')
       window.opened.push(id)
+      if (mode === 'single' && facing === 'environment')
+        throw new DOMException('No rear camera', 'OverconstrainedError')
       if (mode === 'id-only' && facing)
         throw new DOMException('Use deviceId', 'OverconstrainedError')
       if (mode === 'busy' && id === 'rear')
@@ -136,13 +138,40 @@ test('unavailable back camera recovers the working camera', async ({
 }) => {
   await studio(page, 'busy')
   await button(page, back).click()
-  await expect(page.getByText(/Couldn’t switch cameras/)).toBeVisible()
+  await expect(page.getByText(/Back camera unavailable/)).toBeVisible()
   await expect(button(page, 'Take Photo')).toBeEnabled()
   await expect(button(page, back)).toBeVisible()
 })
 
-test('a single-camera phone has no lens switch', async ({ page }) => {
+test('the filter screen can open an unlisted rear lens by facing mode', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await studio(page, 'limited', true)
+  await expect(page.getByText('Choose a filter')).toBeVisible()
+  await expect(button(page, back)).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: 'test-results/mobile-filter-switch.png' })
+  await button(page, back).click()
+  await expect(button(page, front)).toBeVisible()
+  await button(page, 'Continue').click()
+  await expect(button(page, front)).toBeVisible()
+  await expect(page.getByText(/360 × 640/)).toBeVisible()
+  await button(page, front).click()
+  await expect(button(page, back)).toBeVisible()
+  expect(await page.evaluate(() => window.opened)).toEqual([
+    'selfie',
+    'rear',
+    'selfie',
+  ])
+})
+
+test('a single-camera phone explains why the back camera is unavailable', async ({
+  page,
+}) => {
   await studio(page, 'single')
-  await expect(page.getByTitle('Switch camera')).toHaveCount(0)
+  await button(page, back).click()
+  await expect(page.getByText(/Back camera unavailable/)).toBeVisible()
+  await expect(page.getByText(/480 × 360/)).toBeVisible()
+  await expect(button(page, back)).toBeVisible()
   await expect(button(page, 'Take Photo')).toBeEnabled()
 })
