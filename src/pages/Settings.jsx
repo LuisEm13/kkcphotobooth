@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Save } from 'lucide-react'
 import { useBooth } from '../context'
 import { Field, useURL, Fullscreen, Mini } from '../components/UI'
-import { TestCamera, Resolution } from '../components/Camera'
+import { CameraSettings } from '../components/Camera'
 import { check } from '../lib/image'
 import { filters, papers, frameGroups, frameDetails } from '../lib/model'
 import { unlock, tone } from '../lib/audio'
@@ -104,8 +104,7 @@ function Asset({ name, file, set }) {
 }
 export default function SettingsPage() {
   const { s, enabled, save, report, preferred } = useBooth(),
-    [edits, edit] = useState({}),
-    [test, show] = useState(false)
+    [edits, edit] = useState({})
   const choice = enabled.find((f) => f.id === edits.frame) || preferred
   const values = { ...s, ...edits, frame: choice.id, layout: choice.layout }
   function set(k, v) {
@@ -200,14 +199,7 @@ export default function SettingsPage() {
                 </Link>
               </>
             )}
-            {title === 'Camera' && (
-              <>
-                <Resolution s={values} set={(v) => set('resolution', v)} />
-                <button type="button" onClick={() => show(!test)}>
-                  {test ? 'Stop camera' : 'Test camera'}
-                </button>
-              </>
-            )}
+            {title === 'Camera' && <CameraSettings s={values} set={set} />}
             {title === 'Sound' && (
               <button
                 type="button"
@@ -226,15 +218,6 @@ export default function SettingsPage() {
               sharing needs the matching upload and guest download options
               enabled. Unsynced files stay on this station.
             </small>
-          )}
-          {title === 'Camera' && test && (
-            <div
-              onClick={(e) => {
-                if (e.target.closest('button')) e.preventDefault()
-              }}
-            >
-              <TestCamera s={values} select={(v) => set('device', v)} />
-            </div>
           )}
           {title === 'Kiosk' && (
             <div onClick={(e) => e.preventDefault()}>

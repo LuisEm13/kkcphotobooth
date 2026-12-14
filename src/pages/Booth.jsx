@@ -403,7 +403,7 @@ function Studio({ back, next, go, frame: f }) {
           ))}
         </div>
       )}
-      <CameraControls cam={cam} disabled={busy} />
+      <CameraControls cam={cam} />
       <div className="row justify-center mt-4">
         <button
           title="Mirror camera"

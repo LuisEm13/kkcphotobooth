@@ -124,7 +124,9 @@ test('capture, retake, download, gallery, print and export', async ({
   await page.screenshot({ path: 'test-results/filter.png' })
   await button(page, 'Continue').click()
   await button(page, 'Take Photos').click()
-  await expect(page.getByAltText('Final photo')).toBeVisible({ timeout: 24000 })
+  await expect(page.getByAltText('Final photo')).toBeVisible({
+    timeout: 24000,
+  })
   await page.screenshot({ path: 'test-results/preview.png' })
   await button(page, 'Photo 2').click()
   await button(page, 'Take Photo').click()
@@ -252,7 +254,9 @@ test('production offline single capture and reload', async ({
     .locator('video')
     .evaluate((v) => [v.videoWidth, v.videoHeight])
   await button(page, 'Take Photo').click()
-  await expect(page.getByAltText('Final photo')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByAltText('Final photo')).toBeVisible({
+    timeout: 18000,
+  })
   await page.reload()
   await expect(page.getByAltText('Final photo')).toBeVisible()
   await expect(page.getByLabel('Change Filter')).toHaveCount(0)
@@ -263,6 +267,98 @@ test('production offline single capture and reload', async ({
     const meta = await sharp(await (await pending).path()).metadata()
     expect([meta.width, meta.height]).toEqual(size)
     expect(meta.format).toBe(format.toLowerCase())
+  }
+})
+test('default camera stays on this station across sync, reload and temporary disconnection', async ({
+  page,
+}) => {
+  const origin = 'http://localhost:5187'
+  const headers = {
+    'access-control-allow-origin': origin,
+    'access-control-allow-methods': 'POST,OPTIONS',
+    'access-control-allow-headers': 'apikey,x-device,x-admin,content-type',
+  }
+  let synced
+  await page.route('https://kkc.invalid/**', async (route) => {
+    const req = route.request()
+    if (req.method() === 'OPTIONS')
+      return route.fulfill({ headers, status: 204 })
+    const form = await new Request(req.url(), {
+      method: 'POST',
+      headers: req.headers(),
+      body: req.postDataBuffer(),
+    }).formData()
+    const action = form.get('action')
+    if (action === 'settings') synced = JSON.parse(form.get('data'))
+    const responses = {
+      pair: {
+        credential: 'b'.repeat(64),
+        expires: new Date(Date.now() + 600000).toISOString(),
+      },
+      adminStatus: { setup: false },
+      adminUnlock: { session: 'a'.repeat(64) },
+      config: { settings: { lock: true, device: 'other-station' }, frames: [] },
+    }
+    await route.fulfill({ headers, json: responses[action] || {} })
+  })
+  await page.addInitScript(() => {
+    const media = navigator.mediaDevices
+    const open = media.getUserMedia.bind(media)
+    window.camerasOpened = []
+    media.enumerateDevices = async () =>
+      window.camerasOpened.length
+        ? [
+            { kind: 'videoinput', deviceId: 'built-in', label: 'Built-in' },
+            { kind: 'videoinput', deviceId: 'usb', label: 'USB camera' },
+          ]
+        : []
+    media.getUserMedia = async ({ video }) => {
+      const id = video.deviceId?.exact || 'built-in'
+      window.camerasOpened.push(id)
+      if (id === 'usb' && sessionStorage.getItem('unplugged'))
+        throw new DOMException('Disconnected', 'OverconstrainedError')
+      const stream = await open({ audio: false, video: true })
+      stream.getVideoTracks()[0].getSettings = () => ({ deviceId: id })
+      return stream
+    }
+  })
+  await page.goto(origin + '/settings' + pair.slice(1))
+  await unlock(page)
+  const picker = page.getByRole('combobox', {
+    name: 'Default camera',
+    exact: true,
+  })
+  await expect(picker).toHaveValue('')
+  expect(await page.evaluate(() => window.camerasOpened)).toEqual([])
+  await button(page, 'Test camera').click()
+  await picker.selectOption('usb')
+  await expect
+    .poll(() => page.evaluate(() => window.camerasOpened.at(-1)))
+    .toBe('usb')
+  await button(page, 'Stop camera').click()
+  await button(page, 'Save Settings').click()
+  await expect.poll(() => synced).toBeDefined()
+  expect(synced).not.toHaveProperty('device')
+  await expect(page.getByText(/0 pending/)).toBeVisible()
+  await page.reload()
+  await unlock(page)
+  await expect(picker).toHaveValue('usb')
+  for (const unplugged of [false, true, false]) {
+    await page.evaluate((missing) => {
+      if (missing) sessionStorage.setItem('unplugged', 'yes')
+      else sessionStorage.removeItem('unplugged')
+    }, unplugged)
+    await page.goto(origin)
+    await button(page, 'Start Photo Booth').click()
+    await expect(button(page, 'Take Photo')).toBeEnabled()
+    await expect(page.getByRole('combobox')).toHaveCount(0)
+    await expect(page.getByTitle('Switch camera')).toHaveCount(0)
+    expect(await page.evaluate(() => window.camerasOpened)).toEqual(
+      unplugged ? ['usb', 'built-in'] : ['usb'],
+    )
+    await expect(page.getByText(/Default camera unavailable/)).toHaveCount(
+      unplugged ? 1 : 0,
+    )
   }
 })
 test('camera denial, retry, fullscreen and station locking', async ({
@@ -403,7 +499,9 @@ test('Pascua de Navidad fits one photo in a 4 x 6 print with the poster artwork 
   await button(page, 'Continue').click()
   await button(page, 'Continue').click()
   await button(page, 'Take Photo').click()
-  await expect(page.getByAltText('Final photo')).toBeVisible({ timeout: 18000 })
+  await expect(page.getByAltText('Final photo')).toBeVisible({
+    timeout: 18000,
+  })
   await page.getByLabel('Download format').selectOption('PNG')
   const result = page.waitForEvent('download')
   await button(page, 'Download Photo').click()

@@ -1,11 +1,9 @@
 import { useState, useRef, useEffect } from 'react'
-import { RefreshCw, SwitchCamera } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { canvas, encode } from '../lib/image'
 import { Field } from './UI'
 export function useCamera(device, resolution) {
-  const [id, setId] = useState(device),
-    [attempt, retry] = useState(0),
-    [devices, setDevices] = useState([]),
+  const [attempt, retry] = useState(0),
     [stream, setStream] = useState(null),
     [error, setError] = useState('')
   const video = useRef(null)
@@ -18,22 +16,6 @@ export function useCamera(device, resolution) {
       clearTimeout(timer)
       timer = setTimeout(() => retry((i) => i + 1), 3000)
     }
-    async function enumerate() {
-      const list = (await media.enumerateDevices()).filter(
-        (x) => x.kind === 'videoinput',
-      )
-      if (!cancelled) {
-        setDevices(list)
-        if (
-          !current &&
-          list.length &&
-          list[0].deviceId &&
-          id &&
-          !list.some((x) => x.deviceId === id)
-        )
-          setId('')
-      }
-    }
     async function connect() {
       setError('')
       setStream(null)
@@ -42,15 +24,28 @@ export function useCamera(device, resolution) {
           throw Error(
             'Camera access requires HTTPS or localhost and a supported browser.',
           )
-        current = await media.getUserMedia({
-          audio: false,
-          video: {
-            resizeMode: { ideal: 'none' },
-            width: { ideal: Math.round((resolution * 16) / 9) },
-            height: { ideal: resolution },
-            ...(id ? { deviceId: { exact: id } } : { facingMode: 'user' }),
-          },
-        })
+        const open = (id) =>
+          media.getUserMedia({
+            audio: false,
+            video: {
+              resizeMode: { ideal: 'none' },
+              width: { ideal: Math.round((resolution * 16) / 9) },
+              height: { ideal: resolution },
+              ...(id ? { deviceId: { exact: id } } : { facingMode: 'user' }),
+            },
+          })
+        try {
+          current = await open(device)
+        } catch (e) {
+          // A missing camera should only change this stream, never the saved preference.
+          if (
+            cancelled ||
+            !device ||
+            !['NotFoundError', 'OverconstrainedError'].includes(e.name)
+          )
+            throw e
+          current = await open('')
+        }
         if (cancelled) {
           current.getTracks().forEach((t) => t.stop())
           return
@@ -66,10 +61,7 @@ export function useCamera(device, resolution) {
         const v = video.current
         v.srcObject = current
         await v.play()
-        if (!cancelled) {
-          setStream(current)
-          await enumerate()
-        }
+        if (!cancelled) setStream(current)
       } catch (e) {
         if (cancelled) return
         current?.getTracks().forEach((t) => t.stop())
@@ -80,7 +72,7 @@ export function useCamera(device, resolution) {
               'Camera permission denied. Allow camera access in browser settings, then retry.',
             NotFoundError: 'No camera detected. Connect one and retry.',
             OverconstrainedError:
-              'Selected camera unavailable. Choose another camera.',
+              'Camera unavailable. Check the default camera in Settings.',
             NotReadableError:
               'Camera busy or disconnected. Close other camera apps.',
           }[e.name] ||
@@ -89,11 +81,9 @@ export function useCamera(device, resolution) {
         )
         if (e.name === 'NotReadableError' || e.name === 'NotFoundError')
           reconnect()
-        if (media) enumerate().catch(() => {})
       }
     }
     const changed = () => {
-      enumerate().catch(() => {})
       if (!current || !current.active) reconnect()
     }
     media?.addEventListener('devicechange', changed)
@@ -109,29 +99,24 @@ export function useCamera(device, resolution) {
       })
       if (v) v.srcObject = null
     }
-  }, [id, resolution, attempt])
+  }, [device, resolution, attempt])
+  const activeId = stream?.getVideoTracks()[0]?.getSettings().deviceId
   return {
-    id,
-    setId,
     video,
     stream,
-    devices,
+    fallback: device && activeId && device !== activeId,
     error,
     retry: () => retry((i) => i + 1),
   }
 }
-export function CameraControls({ cam, disabled, onSelect }) {
-  const { stream, id, setId, video, devices, retry, error } = cam
-  const set = (v) => {
-    setId(v)
-    onSelect?.(v)
-  }
+export function CameraControls({ cam }) {
+  const { stream, video, retry, error, fallback } = cam
   return (
     <div className="row justify-center">
       {error ? (
         <>
           <span role="alert">{error}</span>
-          <button onClick={retry}>
+          <button type="button" onClick={retry}>
             <RefreshCw /> Retry
           </button>
         </>
@@ -145,41 +130,10 @@ export function CameraControls({ cam, disabled, onSelect }) {
             : 'Connecting camera…'}
         </small>
       )}
-      {devices.length > 0 && (
-        <select
-          aria-label="Camera"
-          value={id}
-          disabled={disabled}
-          onChange={(e) => set(e.target.value)}
-        >
-          <option value="">Automatic camera</option>
-          {devices.map((d, i) => (
-            <option key={d.deviceId || i} value={d.deviceId}>
-              {d.label || 'Camera ' + (i + 1)}
-            </option>
-          ))}
-        </select>
-      )}
-      {devices.length > 1 && (
-        <button
-          title="Switch camera"
-          disabled={disabled}
-          onClick={() =>
-            set(
-              devices[
-                (devices.findIndex(
-                  (d) =>
-                    d.deviceId ===
-                    (id || stream?.getVideoTracks()[0]?.getSettings().deviceId),
-                ) +
-                  1) %
-                  devices.length
-              ].deviceId,
-            )
-          }
-        >
-          <SwitchCamera />
-        </button>
+      {fallback && (
+        <small role="status">
+          Default camera unavailable. Using another camera.
+        </small>
       )}
     </div>
   )
@@ -196,18 +150,19 @@ export async function capture(video, mirror = false) {
   ctx.drawImage(video, 0, 0)
   return encode(c, 'image/png')
 }
-export function TestCamera({ s, select, onPhoto }) {
+export function TestCamera({ s, onReady, onPhoto }) {
   const cam = useCamera(s.device, s.resolution)
   return (
     <div className="stack">
       <video
         ref={cam.video}
+        onLoadedMetadata={onReady}
         muted
         playsInline
         className="testvideo"
         style={{ transform: s.mirror ? 'scaleX(-1)' : '' }}
       />
-      <CameraControls cam={cam} onSelect={select} />
+      <CameraControls cam={cam} />
       {onPhoto && (
         <button
           disabled={!cam.stream}
@@ -219,7 +174,71 @@ export function TestCamera({ s, select, onPhoto }) {
     </div>
   )
 }
-export function Resolution({ s, set }) {
+export function CameraSettings({ s, set }) {
+  const [testing, setTesting] = useState(false)
+  const [devices, setDevices] = useState([])
+  const [revision, refresh] = useState(0)
+  useEffect(() => {
+    const media = navigator.mediaDevices
+    if (!media?.enumerateDevices) return
+    let cancelled = false
+    media
+      .enumerateDevices()
+      .then((list) => {
+        if (!cancelled)
+          setDevices(list.filter((d) => d.kind === 'videoinput' && d.deviceId))
+      })
+      .catch(() => {
+        if (!cancelled) setDevices([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [revision])
+  useEffect(() => {
+    const media = navigator.mediaDevices
+    const update = () => refresh((n) => n + 1)
+    media?.addEventListener('devicechange', update)
+    return () => media?.removeEventListener('devicechange', update)
+  }, [])
+  return (
+    <>
+      <label>
+        Default camera
+        <select
+          value={s.device}
+          onChange={(e) => set('device', e.target.value)}
+        >
+          <option value="">Automatic camera</option>
+          {s.device && !devices.some((d) => d.deviceId === s.device) && (
+            <option value={s.device} disabled>
+              Saved camera (unavailable)
+            </option>
+          )}
+          {devices.map((d, i) => (
+            <option key={d.deviceId} value={d.deviceId}>
+              {d.label || 'Camera ' + (i + 1)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Resolution s={s} set={(v) => set('resolution', v)} />
+      <button type="button" onClick={() => setTesting(!testing)}>
+        {testing ? 'Stop camera' : 'Test camera'}
+      </button>
+      <small style={{ gridColumn: '1 / -1' }}>
+        Saved in this browser for every session. If your camera is missing,
+        select Test camera and allow access.
+      </small>
+      {testing && (
+        <div style={{ gridColumn: '1 / -1' }}>
+          <TestCamera s={s} onReady={() => refresh((n) => n + 1)} />
+        </div>
+      )}
+    </>
+  )
+}
+function Resolution({ s, set }) {
   return (
     <Field
       label="Resolution"

@@ -106,7 +106,12 @@ export async function loadConfig(trusted, report) {
     result.frames.push(...page.frames)
     after = page.next
   }
-  const settings = { ...defaults, ...result.settings }
+  // Browser camera IDs are specific to this station and origin.
+  const settings = {
+    ...defaults,
+    ...result.settings,
+    device: local.settings.device ?? defaults.device,
+  }
   for (const key of ['logo', 'background']) {
     if (result[key])
       settings[key] =
@@ -263,6 +268,7 @@ async function processJob(job, settings) {
     )
   } else if (action === 'settings') {
     const { logo, background, ...data } = job.settings
+    delete data.device
     await api(action, data, { logo, background }, (n) => {
       progress.set(id, n)
       changed()
