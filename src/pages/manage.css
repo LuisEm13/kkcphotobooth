@@ -1,0 +1,269 @@
+.manage {
+  background: var(--paper);
+  color: var(--ink);
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  min-height: 100dvh;
+}
+.manage nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 1rem;
+  background: var(--pine);
+  color: var(--cream);
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+}
+.manage nav a {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.9rem;
+  border-radius: 12px;
+  font-weight: 550;
+}
+.manage nav a.active,
+.manage nav a:hover {
+  background: #ffffff17;
+  color: var(--gold);
+}
+.manage nav svg {
+  width: 19px;
+}
+.manage nav .wordmark {
+  font: 600 1.4rem Fraunces;
+  line-height: 1.1;
+  margin: 1rem auto 2rem;
+  padding: 0;
+}
+.manage nav small {
+  margin-top: auto;
+  padding: 1rem;
+}
+.manage main {
+  padding: clamp(1rem, 3vw, 3rem);
+  max-width: 1540px;
+  width: 100%;
+  margin: 0 auto;
+  gap: 1.4rem;
+}
+.manage h2 {
+  font-size: clamp(2rem, 3.3vw, 3.2rem);
+}
+.manage button,
+.manage .btn {
+  padding: 0.6rem 0.85rem;
+  font-size: 0.94rem;
+}
+.manage .primary {
+  padding: 0.75rem 1.3rem;
+}
+.panel,
+.metrics > div {
+  border: 1px solid #17352319;
+  border-radius: 18px;
+  background: #fffefa;
+  padding: 1.2rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.metrics,
+.cards,
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 1rem;
+}
+.metrics {
+  grid-template-columns: repeat(4, 1fr);
+}
+.metrics h3 {
+  font-size: 1.8rem;
+  margin-top: 0.45rem;
+}
+.fields {
+  align-items: center;
+  gap: 1.5rem;
+}
+.fields label,
+.fields > * {
+  min-width: 0;
+}
+.cards {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 245px), 1fr));
+}
+.manage .photo {
+  padding: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #eef2ec;
+}
+.photo img {
+  height: 195px;
+  object-fit: contain;
+}
+.testvideo {
+  width: min(100%, 540px);
+  margin: auto;
+  max-height: 50dvh;
+}
+.savebar {
+  position: sticky;
+  bottom: 1rem;
+  align-self: flex-end;
+}
+.savebar button {
+  box-shadow: 0 4px 12px #0002;
+}
+progress {
+  width: 100%;
+  accent-color: var(--red);
+}
+.drop {
+  border: 2px dashed #98a99c;
+  border-radius: 18px;
+  background: white;
+  align-items: center;
+  padding: 2rem;
+  cursor: pointer;
+  text-align: center;
+}
+.drop:hover {
+  background: #f0f4ec;
+}
+.editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 1rem;
+  align-items: start;
+}
+.viewport {
+  padding: 22px;
+  overflow: auto;
+  background: #cfdad1;
+  border-radius: 16px;
+  max-height: 80vh;
+  position: sticky;
+  top: 1rem;
+}
+.board {
+  position: relative;
+  margin: auto;
+  box-shadow: 0 5px 12px #0002;
+}
+.area,
+.guide,
+.art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.guide:before,
+.guide:after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  height: 100%;
+  border-left: 1px dashed #dd7859;
+}
+.guide:after {
+  top: 50%;
+  left: 0;
+  border-top: 1px dashed #dd7859;
+  width: 100%;
+}
+.area {
+  inset: auto;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  border: 2px solid #245e5d;
+  background: #79c4bb66;
+  display: grid;
+  place-items: center;
+  cursor: move;
+}
+.area.selected {
+  border-color: #d5352d;
+  z-index: 2;
+}
+.area b {
+  background: white;
+  border-radius: 50px;
+  padding: 0.25rem 0.65rem;
+}
+.area i {
+  position: absolute;
+  background: white;
+  border: 2px solid red;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+.nw,
+.ne {
+  top: -8px;
+}
+.sw,
+.se {
+  bottom: -8px;
+}
+.nw,
+.sw {
+  left: -8px;
+}
+.ne,
+.se {
+  right: -8px;
+}
+.nw,
+.se {
+  cursor: nwse-resize;
+}
+.sw,
+.ne {
+  cursor: nesw-resize;
+}
+@media (max-width: 1100px) {
+  .manage {
+    display: block;
+  }
+  .manage nav {
+    position: static;
+    flex-direction: row;
+    align-items: center;
+    height: auto;
+    overflow-x: auto;
+    padding: 0.5rem;
+    white-space: nowrap;
+  }
+  .manage nav .wordmark {
+    display: none;
+  }
+  .manage nav small {
+    margin: 0;
+  }
+}
+@media (max-width: 760px) {
+  .editor {
+    display: flex;
+    flex-direction: column;
+  }
+  .viewport {
+    width: 100%;
+    position: static;
+  }
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .metrics h3 {
+    font-size: 1.4rem;
+  }
+  .manage .row > * {
+    max-width: 100%;
+  }
+}

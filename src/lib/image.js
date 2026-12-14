@@ -1,0 +1,179 @@
+import { crop, filters, validSize, regions, scaleFrame } from './model'
+export function canvas(w, h) {
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  return c
+}
+export function encode(c, type = 'image/jpeg', quality = 0.95) {
+  return new Promise((resolve, reject) =>
+    c.toBlob(
+      (b) =>
+        b
+          ? resolve(b)
+          : reject(Error('Image processing failed. Try a smaller output.')),
+      type,
+      quality,
+    ),
+  )
+}
+export async function decode(file) {
+  if (!file) return null
+  const image = new Image(),
+    url = typeof file === 'string' ? file : URL.createObjectURL(file)
+  image.src = url
+  try {
+    await image.decode()
+    return image
+  } finally {
+    if (typeof file !== 'string') URL.revokeObjectURL(url)
+  }
+}
+export async function check(file, png = false) {
+  if (
+    !file ||
+    !(png
+      ? file.type === 'image/png'
+      : ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) ||
+    file.size > 12e6
+  )
+    throw Error(
+      png
+        ? 'Choose a PNG up to 12 MB.'
+        : 'Choose a PNG, JPEG or WebP up to 12 MB.',
+    )
+  if (
+    png &&
+    new DataView(await file.slice(0, 8).arrayBuffer()).getUint32(0) !==
+      0x89504e47
+  )
+    throw Error('Invalid PNG.')
+  const image = await decode(file)
+  if (!validSize(image.naturalWidth, image.naturalHeight))
+    throw Error(
+      'Images must be 100–8192 px per side and at most 24 megapixels.',
+    )
+  return image
+}
+export async function inspect(file) {
+  const img = await check(file, true),
+    width = img.naturalWidth,
+    height = img.naturalHeight,
+    r = Math.min(1, 800 / Math.max(width, height))
+  const c = canvas(Math.round(width * r), Math.round(height * r)),
+    ctx = c.getContext('2d')
+  ctx.drawImage(img, 0, 0, c.width, c.height)
+  const data = ctx.getImageData(0, 0, c.width, c.height).data
+  const slots = regions(data, c.width, c.height)
+  return {
+    ...scaleFrame({ slots, width: c.width, height: c.height }, width, height),
+    transparent: data.some((a, i) => i % 4 === 3 && a < 255),
+  }
+}
+export function drawPhoto(ctx, img, s, filter, mirror) {
+  ctx.save()
+  ctx.translate(s.x + s.w / 2, s.y + s.h / 2)
+  ctx.rotate((s.angle * Math.PI) / 180)
+  ctx.beginPath()
+  ctx.roundRect(-s.w / 2, -s.h / 2, s.w, s.h, Math.max(0, s.radius))
+  ctx.clip()
+  if (img && (img.videoWidth || img.width)) {
+    if (mirror) ctx.scale(-1, 1)
+    ctx.filter = filters[filter] || 'none'
+    ctx.drawImage(
+      img,
+      ...crop(
+        img.videoWidth || img.naturalWidth || img.width,
+        img.videoHeight || img.naturalHeight || img.height,
+        s.w,
+        s.h,
+      ),
+      -s.w / 2,
+      -s.h / 2,
+      s.w,
+      s.h,
+    )
+  } else {
+    ctx.fillStyle = '#c8d5cd'
+    ctx.fillRect(-s.w / 2, -s.h / 2, s.w, s.h)
+  }
+  ctx.restore()
+}
+export function paint(
+  c,
+  f,
+  photos,
+  overlay,
+  filter,
+  event,
+  live,
+  active = -1,
+  mirror = false,
+) {
+  const ctx = c.getContext('2d')
+  ctx.save()
+  ctx.scale(c.width / f.width, c.height / f.height)
+  ctx.fillStyle = f.color || '#fff'
+  ctx.fillRect(0, 0, f.width, f.height)
+  f.slots.forEach((s, i) =>
+    drawPhoto(
+      ctx,
+      i === active ? live : photos[i],
+      s,
+      filter,
+      mirror && i === active,
+    ),
+  )
+  if (overlay) ctx.drawImage(overlay, 0, 0, f.width, f.height)
+  if (f.brand) {
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = f.color?.startsWith('#f') ? '#933123' : '#ffeabc'
+    ctx.font = 'bold ' + f.width * 0.059 + 'px Georgia'
+    ctx.fillText(
+      '✦   ' + event + '   ✦',
+      f.width / 2,
+      f.height - f.width * 0.087,
+      f.width * 0.93,
+    )
+  }
+  if (active >= 0 && f.slots.length > 1) {
+    const s = f.slots[active]
+    ctx.translate(s.x + s.w / 2, s.y + s.h / 2)
+    ctx.rotate((s.angle * Math.PI) / 180)
+    ctx.strokeStyle = '#ffbd35'
+    ctx.lineWidth = f.width * 0.014
+    ctx.strokeRect(-s.w / 2, -s.h / 2, s.w, s.h)
+  }
+  ctx.restore()
+}
+export async function compose(f, shots, filter, event) {
+  const [photos, overlay] = await Promise.all([
+    Promise.all(shots.slice(0, f.slots.length).map(decode)),
+    decode(f.file),
+  ])
+  const c = canvas(f.width, f.height)
+  paint(c, f, photos, overlay, filter, event)
+  return c
+}
+export async function thumb(img, png = false) {
+  const r = Math.min(1, 380 / Math.max(img.width, img.height)),
+    c = canvas(Math.round(img.width * r), Math.round(img.height * r))
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
+  return encode(c, png ? 'image/png' : 'image/jpeg', 0.78)
+}
+export async function optimize(c, quality) {
+  let blob = await encode(c, 'image/jpeg', quality)
+  while (blob.size > 800000 && quality > 0.8) {
+    quality -= 0.045
+    blob = await encode(c, 'image/jpeg', quality)
+  }
+  return blob
+}
+export function download(file, name) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(file)
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000)
+}
