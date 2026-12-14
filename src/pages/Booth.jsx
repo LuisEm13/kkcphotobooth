@@ -120,7 +120,7 @@ export function Booth() {
 }
 function Studio({ back, next, go, frame: f }) {
   const { s, draft, change, report } = useBooth(),
-    cam = useCamera(s.device, s.resolution),
+    cam = useCamera(s.device, s.resolution, draft.cameraChoice),
     d = { ...draft, frame: f }
   const choosing = !f.raw && d.stage === 'filter',
     indices = d.retake != null ? [d.retake] : missing(f, d.shots),
@@ -129,7 +129,11 @@ function Studio({ back, next, go, frame: f }) {
     [count, setCount] = useState(0),
     [hold, setHold] = useState(null),
     [flash, setFlash] = useState(false),
-    [mirror, setMirror] = useState(!f.raw && s.mirror)
+    [mirroring, setMirroring] = useState({
+      user: !f.raw && s.mirror,
+      environment: false,
+    })
+  const mirror = mirroring[cam.facing] ?? mirroring.user
   const main = useRef(),
     mini = useRef(),
     run = useRef(0),
@@ -359,6 +363,7 @@ function Studio({ back, next, go, frame: f }) {
         >
           <canvas
             ref={main}
+            style={{ visibility: cam.stream ? 'visible' : 'hidden' }}
             width={Math.round(1360 * Math.min(1, ratio))}
             height={Math.round(1360 * Math.min(1, 1 / ratio))}
           />
@@ -403,13 +408,19 @@ function Studio({ back, next, go, frame: f }) {
           ))}
         </div>
       )}
-      <CameraControls cam={cam} />
+      <CameraControls
+        cam={cam}
+        disabled={busy}
+        onSwitch={(cameraChoice) => {
+          if (!locked.current) change({ ...d, cameraChoice })
+        }}
+      />
       <div className="row justify-center mt-4">
         <button
           title="Mirror camera"
           aria-pressed={mirror}
-          disabled={busy}
-          onClick={() => setMirror(!mirror)}
+          disabled={busy || !cam.stream}
+          onClick={() => setMirroring({ ...mirroring, [cam.facing]: !mirror })}
         >
           <FlipHorizontal /> {f.raw ? 'Mirror preview' : 'Mirror'}{' '}
           {mirror ? 'on' : 'off'}

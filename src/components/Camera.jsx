@@ -1,10 +1,62 @@
 import { useState, useRef, useEffect } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw, SwitchCamera } from 'lucide-react'
 import { canvas, encode } from '../lib/image'
 import { Field } from './UI'
-export function useCamera(device, resolution) {
+
+function lens(label = '') {
+  if (/\b(back|rear|environment)\b/i.test(label)) return 'environment'
+  if (/\b(front|user|facetime)\b/i.test(label)) return 'user'
+}
+
+function facingOf(track) {
+  return track?.getSettings().facingMode || lens(track?.label)
+}
+
+function isTouchDevice() {
+  return (
+    navigator.maxTouchPoints > 0 ||
+    matchMedia('(any-pointer: coarse)').matches ||
+    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+  )
+}
+
+// A browser may ignore facingMode or only expose camera IDs. Never accept
+// the previous stream as a successful flip.
+async function openLens(open, choice, cancelled) {
+  const { facing, alternateId, previousId } = choice
+  const constraints = [{ facingMode: { exact: facing } }]
+  if (alternateId) constraints.push({ deviceId: { exact: alternateId } })
+  for (const constraint of constraints) {
+    if (cancelled()) return
+    try {
+      const stream = await open(constraint)
+      const track = stream.getVideoTracks()[0]
+      const actual = facingOf(track)
+      if (
+        actual
+          ? actual === facing
+          : !previousId || track.getSettings().deviceId !== previousId
+      )
+        return stream
+      stream.getTracks().forEach((t) => t.stop())
+    } catch (error) {
+      if (
+        ![
+          'OverconstrainedError',
+          'NotFoundError',
+          'NotReadableError',
+          'AbortError',
+        ].includes(error.name)
+      )
+        throw error
+    }
+  }
+}
+
+export function useCamera(device, resolution, choice) {
   const [attempt, retry] = useState(0),
     [stream, setStream] = useState(null),
+    [switchFailed, setSwitchFailed] = useState(false),
     [error, setError] = useState('')
   const video = useRef(null)
   useEffect(() => {
@@ -19,35 +71,45 @@ export function useCamera(device, resolution) {
     async function connect() {
       setError('')
       setStream(null)
+      setSwitchFailed(false)
       try {
         if (!media?.getUserMedia)
           throw Error(
             'Camera access requires HTTPS or localhost and a supported browser.',
           )
-        const open = (id) =>
+        const open = (source) =>
           media.getUserMedia({
             audio: false,
             video: {
               resizeMode: { ideal: 'none' },
               width: { ideal: Math.round((resolution * 16) / 9) },
               height: { ideal: resolution },
-              ...(id ? { deviceId: { exact: id } } : { facingMode: 'user' }),
+              ...source,
             },
           })
-        try {
-          current = await open(device)
-        } catch (e) {
-          // A missing camera should only change this stream, never the saved preference.
-          if (
-            cancelled ||
-            !device ||
-            !['NotFoundError', 'OverconstrainedError'].includes(e.name)
-          )
-            throw e
-          current = await open('')
+        if (choice) {
+          current = await openLens(open, choice, () => cancelled)
+          if (!cancelled && !current) setSwitchFailed(true)
+        }
+        if (!current && !cancelled) {
+          const id = choice?.previousId || device
+          try {
+            current = await open(
+              id ? { deviceId: { exact: id } } : { facingMode: 'user' },
+            )
+          } catch (e) {
+            // A missing camera should only change this stream, never the saved preference.
+            if (
+              cancelled ||
+              !id ||
+              !['NotFoundError', 'OverconstrainedError'].includes(e.name)
+            )
+              throw e
+            current = await open({ facingMode: 'user' })
+          }
         }
         if (cancelled) {
-          current.getTracks().forEach((t) => t.stop())
+          current?.getTracks().forEach((t) => t.stop())
           return
         }
         const track = current.getVideoTracks()[0]
@@ -99,20 +161,66 @@ export function useCamera(device, resolution) {
       })
       if (v) v.srcObject = null
     }
-  }, [device, resolution, attempt])
-  const activeId = stream?.getVideoTracks()[0]?.getSettings().deviceId
+  }, [device, resolution, attempt, choice])
+  const track = stream?.getVideoTracks()[0]
+  const activeId = track?.getSettings().deviceId
+  const facing =
+    facingOf(track) ||
+    (switchFailed ? choice?.previousFacing : choice?.facing) ||
+    'user'
   return {
     video,
     stream,
-    fallback: device && activeId && device !== activeId,
+    activeId,
+    facing,
+    switchFailed,
+    fallback: !choice && device && activeId && device !== activeId,
     error,
     retry: () => retry((i) => i + 1),
   }
 }
-export function CameraControls({ cam }) {
+function LensSwitch({ cam, disabled, onSwitch }) {
+  const devices = useVideoInputs(cam.stream)
+  if (devices === undefined || devices?.length === 1) return null
+  if (
+    !devices?.length &&
+    !navigator.mediaDevices.getSupportedConstraints?.().facingMode
+  )
+    return null
+  const back = cam.facing !== 'environment'
+  const facing = back ? 'environment' : 'user'
+  const other = devices?.filter((d) => d.deviceId !== cam.activeId)
+  if (other?.length && other.every((d) => lens(d.label) === cam.facing))
+    return null
+  const target =
+    other?.find((d) => lens(d.label) === facing) ||
+    (other?.length === 1 && !lens(other[0].label) ? other[0] : null)
+  return (
+    <button
+      type="button"
+      className="subtle lens-switch"
+      title="Switch camera"
+      aria-label={back ? 'Switch to back camera' : 'Switch to front camera'}
+      disabled={disabled}
+      onClick={() =>
+        onSwitch({
+          facing,
+          alternateId: target?.deviceId,
+          previousId: cam.activeId,
+          previousFacing: cam.facing,
+        })
+      }
+    >
+      <SwitchCamera aria-hidden />
+      {back ? 'Back camera' : 'Front camera'}
+    </button>
+  )
+}
+
+export function CameraControls({ cam, disabled, onSwitch }) {
   const { stream, video, retry, error, fallback } = cam
   return (
-    <div className="row justify-center">
+    <div className="row justify-center camera-status">
       {error ? (
         <>
           <span role="alert">{error}</span>
@@ -128,6 +236,14 @@ export function CameraControls({ cam }) {
               ' × ' +
               video.current.videoHeight
             : 'Connecting camera…'}
+        </small>
+      )}
+      {stream && onSwitch && isTouchDevice() && (
+        <LensSwitch cam={cam} disabled={disabled} onSwitch={onSwitch} />
+      )}
+      {stream && cam.switchFailed && (
+        <small role="status">
+          Couldn’t switch cameras. Using the available camera.
         </small>
       )}
       {fallback && (
@@ -160,7 +276,10 @@ export function TestCamera({ s, onReady, onPhoto }) {
         muted
         playsInline
         className="testvideo"
-        style={{ transform: s.mirror ? 'scaleX(-1)' : '' }}
+        style={{
+          transform:
+            s.mirror && cam.facing !== 'environment' ? 'scaleX(-1)' : '',
+        }}
       />
       <CameraControls cam={cam} />
       {onPhoto && (
@@ -174,33 +293,34 @@ export function TestCamera({ s, onReady, onPhoto }) {
     </div>
   )
 }
-export function CameraSettings({ s, set }) {
-  const [testing, setTesting] = useState(false)
-  const [devices, setDevices] = useState([])
-  const [revision, refresh] = useState(0)
+function useVideoInputs(refreshKey) {
+  const [devices, setDevices] = useState()
   useEffect(() => {
     const media = navigator.mediaDevices
     if (!media?.enumerateDevices) return
     let cancelled = false
-    media
-      .enumerateDevices()
-      .then((list) => {
+    async function update() {
+      try {
+        const list = await media.enumerateDevices()
         if (!cancelled)
           setDevices(list.filter((d) => d.kind === 'videoinput' && d.deviceId))
-      })
-      .catch(() => {
-        if (!cancelled) setDevices([])
-      })
+      } catch {
+        if (!cancelled) setDevices(null)
+      }
+    }
+    update()
+    media.addEventListener('devicechange', update)
     return () => {
       cancelled = true
+      media.removeEventListener('devicechange', update)
     }
-  }, [revision])
-  useEffect(() => {
-    const media = navigator.mediaDevices
-    const update = () => refresh((n) => n + 1)
-    media?.addEventListener('devicechange', update)
-    return () => media?.removeEventListener('devicechange', update)
-  }, [])
+  }, [refreshKey])
+  return navigator.mediaDevices?.enumerateDevices ? devices : null
+}
+export function CameraSettings({ s, set }) {
+  const [testing, setTesting] = useState(false)
+  const [revision, refresh] = useState(0)
+  const devices = useVideoInputs(revision) || []
   return (
     <>
       <label>
