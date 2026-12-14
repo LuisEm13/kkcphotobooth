@@ -1,0 +1,359 @@
+// Real Edge handler and SDK with in-memory HTTP responses. No network permissions.
+import assert from 'node:assert/strict'
+import { hash } from '../supabase/functions/booth/validation.js'
+const origin = 'https://kkc.invalid',
+  key = 'sb_publishable_test',
+  device = 'c'.repeat(64)
+Deno.env.set('BOOTH_ORIGINS', origin)
+Deno.env.set('SUPABASE_URL', 'https://project.invalid')
+Deno.env.set(
+  'SUPABASE_SECRET_KEYS',
+  JSON.stringify({ default: 'sb_secret_fixture' }),
+)
+Deno.env.set('SUPABASE_PUBLISHABLE_KEYS', JSON.stringify({ default: key }))
+const { handler } = await import('../supabase/functions/booth/handler.ts')
+const make = (s: string, type: string) =>
+  new Blob([Uint8Array.from(atob(s), (c) => c.charCodeAt(0))], { type })
+const png = make(
+  'iVBORw0KGgoAAAANSUhEUgAAAHgAAAB4CAYAAAA5ZDbSAAAACXBIWXMAAAPoAAAD6AG1e1JrAAABwElEQVR4nO3VsQ0AQQwCwe3a7X8Dl1t6T0COzGJqivrvDdYNUAIGQRoMgrzoOTgJ6wYoAYMgDQZBXvQcnIR1A5SAQZAGgyAveg5OwroBSsAgSINBkBc9Bydh3QAlYBCkwSDIi56Dk7BugBIwCNJgEORFz8FJWDdACRgEaTAI8qLn4CSsG6AEDII0GAR50XNwEtYNUAIGQRoMgrzoOTgJ6wYoAYMgDQZBXvQcnIR1A5SAQZAGgyAveg5OwroBSsAgSINBkBc9Bydh3QAlYBCkwSDIi56Dk7BugBIwCNJgEORFz8FJWDdACRgEaTAI8qLn4CSsG6AEDII0GAR50XNwEtYNUAIGQRoMgrzoOTgJ6wYoAYMgDQZBXvQcnIR1A5SAQZAGgyAveg5OwroBSsAgSINBkBc9Bydh3QAlYBCkwSDIi56Dk7BugBIwCNJgEORFz8FJWDdACRgEaTAI8qLn4CSsG6AEDII0GAR50XNwEtYNUAIGQRoMgrzoOTgJ6wYoAYMgDQZBXvQcnIR1A5SAQZAGgyAveg5OwroBSsAgSINBkBc9Bydh3QAlYBCkwSDIi56Dk7BugBIwCNJgEPS6wQdwBidHgTdvDwAAAABJRU5ErkJggg==',
+  'image/png',
+)
+const jpg = make(
+  '/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAB4AHgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB//9k=',
+  'image/jpeg',
+)
+const id = crypto.randomUUID(),
+  frameId = crypto.randomUUID(),
+  token = 'f'.repeat(64)
+const deviceDigest = await hash(device)
+let photo: Record<string, string> | undefined
+let permissions = ['manage', 'upload']
+let allow = true
+let adminRecord: Record<string, string> | undefined
+let session = ''
+let adminFields = {}
+let uploadRaw = false
+let downloadRaw = true
+const uploads: string[] = []
+const removed: string[] = []
+let storedFrame:
+  { id: string; storage_path: string; thumbnail_path: string } | undefined
+const signed: string[] = []
+const json = Response.json.bind(Response)
+globalThis.fetch = async (input, init) => {
+  const req = new Request(input, init)
+  const url = new URL(req.url),
+    path = url.pathname
+  assert.equal(url.hostname, 'project.invalid')
+  if (path.endsWith('rpc/kkc_rate')) return json(allow)
+  if (path.endsWith('rpc/kkc_reserve')) return json('reserved')
+  if (path.endsWith('booth_admin')) {
+    if (req.method === 'POST') {
+      adminRecord = await req.json()
+      return json({})
+    }
+    return json(adminRecord ? [adminRecord] : [])
+  }
+  if (path.endsWith('trusted_devices')) {
+    if (req.method === 'PATCH') {
+      adminFields = await req.json()
+      return json({})
+    }
+    const found =
+      url.searchParams.get('credential_hash') === 'eq.' + deviceDigest &&
+      url.searchParams.get('is_active') === 'eq.true' &&
+      url.searchParams.get('expires_at')?.startsWith('gt.')
+    return json(
+      found
+        ? [
+            {
+              id,
+              permissions,
+              ...adminFields,
+              last_used_at: new Date().toISOString(),
+            },
+          ]
+        : [],
+    )
+  }
+  if (path.endsWith('settings'))
+    return json([
+      {
+        qr_expiration_days: 2,
+        additional_settings: {
+          saveCaptures: true,
+          device: 'private',
+          uploadRaw,
+          downloadRaw,
+        },
+      },
+    ])
+  if (path.endsWith('/rest/v1/frames')) {
+    if (req.method === 'POST') {
+      storedFrame = await req.json()
+      return json({})
+    }
+    if (req.method === 'DELETE') {
+      storedFrame = undefined
+      return json({})
+    }
+    if (url.searchParams.get('select') === 'storage_path,thumbnail_path')
+      return json(storedFrame ? [storedFrame] : [])
+    if (url.searchParams.has('id')) return json([{ id: frameId }])
+    if (req.method === 'GET')
+      return json([
+        { id: '00000000-0000-4000-8000-000000000006', is_active: true },
+        ...(storedFrame ? [storedFrame] : []),
+        {
+          id: crypto.randomUUID(),
+          is_active: false,
+          storage_path: 'disabled.png',
+        },
+      ])
+    return json({})
+  }
+  if (path.endsWith('photos') && path.includes('/rest/')) {
+    if (req.method === 'POST') {
+      photo = await req.json()
+      return json({})
+    }
+    const query = url.searchParams.get('download_token_hash')
+    return json(
+      photo &&
+        (!url.searchParams.has('id') ||
+          url.searchParams.get('id') === 'eq.' + photo.id) &&
+        (!query || query === 'eq.' + photo.download_token_hash)
+        ? [photo]
+        : [],
+    )
+  }
+  if (path.endsWith('object/sign/frames')) {
+    const { paths } = await req.json()
+    assert.ok(storedFrame)
+    assert.deepEqual(paths, [storedFrame.storage_path])
+    return json(
+      paths.map((path: string) => ({ path, signedURL: '/signed/' + path })),
+    )
+  }
+  if (path.includes('object/sign/photos/')) {
+    signed.push(path)
+    return json({ signedURL: '/signed/final.jpg' })
+  }
+  if (path.includes('/storage/v1/object/')) {
+    if (req.method === 'DELETE') {
+      removed.push(...(await req.json()).prefixes)
+      return json([])
+    }
+    uploads.push(path)
+    return json({ Key: path })
+  }
+  throw Error('Unexpected request ' + path)
+}
+async function call(
+  action: string,
+  data: object = {},
+  files: Record<string, Blob> = {},
+  secret = '',
+  apiKey = key,
+) {
+  const form = new FormData()
+  form.set('action', action)
+  form.set('data', JSON.stringify(data))
+  for (const [k, v] of Object.entries(files)) form.set(k, v)
+  const req = new Request(origin, {
+    method: 'POST',
+    headers: { origin, apikey: apiKey, 'x-device': secret, 'x-admin': session },
+    body: form,
+  })
+  req.headers.set(
+    'content-length',
+    String((await req.clone().arrayBuffer()).byteLength),
+  )
+  return handler(req)
+}
+Deno.test(
+  'private operations deny guests, revoked credentials, wrong keys, rate excess and missing permissions',
+  async () => {
+    for (const action of [
+      'file',
+      'upload',
+      'gallery',
+      'renew',
+      'settings',
+      'delete',
+      'frame',
+      'removeFrame',
+    ])
+      assert.equal((await call(action)).status, 401)
+    assert.equal((await call('gallery', {}, {}, 'b'.repeat(64))).status, 401)
+    assert.equal((await call('public', {}, {}, '', 'invalid')).status, 403)
+    permissions = ['upload']
+    assert.equal((await call('frame', {}, {}, device)).status, 403)
+    permissions = ['manage', 'upload']
+    allow = false
+    assert.equal((await call('public')).status, 429)
+    allow = true
+  },
+)
+Deno.test(
+  'only active artwork is published, valid PNG uploads accepted, mislabeled images rejected',
+  async () => {
+    const password = 'fixture-only-Event'
+    assert.equal((await call('gallery', {}, {}, device)).status, 403)
+    assert.deepEqual(await (await call('adminStatus', {}, {}, device)).json(), {
+      setup: true,
+    })
+    const setupResponse = await call(
+      'adminUnlock',
+      { setup: true, password },
+      {},
+      device,
+    )
+    assert.equal(setupResponse.status, 200)
+    assert.ok(adminRecord?.digest && adminRecord.digest !== password)
+    assert.equal(
+      (await call('adminUnlock', { password: password + 'wrong' }, {}, device))
+        .status,
+      403,
+    )
+    assert.equal(
+      (await call('adminUnlock', { setup: true, password }, {}, device)).status,
+      403,
+    )
+    session = (
+      await (await call('adminUnlock', { password }, {}, device)).json()
+    ).session
+    const data = {
+      id: frameId,
+      width: 120,
+      height: 120,
+      name: 'Frame',
+      layout: 'Custom',
+      active: true,
+      version: crypto.randomUUID(),
+      slots: [{ x: 0, y: 0, w: 105, h: 105, angle: 0, radius: 0 }],
+    }
+    assert.equal(
+      (
+        await call(
+          'frame',
+          data,
+          { file: new Blob([jpg], { type: 'image/png' }) },
+          device,
+        )
+      ).status,
+      400,
+    )
+    const layout = { ...data, id: '00000000-0000-4000-8000-000000000001' }
+    assert.equal(
+      (await call('frame', layout, { file: png }, device)).status,
+      403,
+    )
+    assert.equal((await call('removeFrame', layout, {}, device)).status, 403)
+    assert.equal((await call('frame', data, { file: png }, device)).status, 200)
+    assert.ok(
+      uploads.includes(
+        '/storage/v1/object/frames/' +
+          frameId +
+          '/' +
+          data.version +
+          '/frame.png',
+      ),
+    )
+    const config = await (await call('public')).json()
+    assert.equal(config.frames.length, 1)
+    assert.equal(config.settings.device, undefined)
+    assert.ok(config.frames[0].url.includes('frame.png'))
+    const first = storedFrame?.storage_path
+    const edit = { ...data, version: crypto.randomUUID(), name: 'Renamed' }
+    assert.equal(
+      (await call('frame', edit, { file: png, thumbnail: png }, device)).status,
+      200,
+    )
+    assert.notEqual(storedFrame?.storage_path, first)
+    assert.deepEqual(removed, [first])
+    const before = uploads.length
+    assert.equal(
+      (await call('frame', edit, { file: png, thumbnail: png }, device)).status,
+      200,
+    )
+    assert.equal(uploads.length, before)
+    const paths = [storedFrame?.storage_path, storedFrame?.thumbnail_path]
+    assert.equal(
+      (await call('removeFrame', { id: frameId }, {}, device)).status,
+      200,
+    )
+    assert.deepEqual(removed, [first, ...paths])
+  },
+)
+Deno.test(
+  'metadata uses digests, optional captures stay private, repeated requests reuse the same final image',
+  async () => {
+    const data = {
+      id,
+      frameId,
+      name: 'KKC',
+      width: 120,
+      height: 120,
+      count: 1,
+      created: Date.now(),
+      size: jpg.size,
+      token,
+      captureCount: 1,
+    }
+    const files = { photo: jpg, thumb: jpg, capture0: jpg }
+    assert.equal((await call('upload', data, files, device)).status, 200)
+    assert.equal(photo?.download_token_hash, await hash(token))
+    assert.equal(photo?.capture_bytes, jpg.size)
+    assert.equal((await call('upload', data, files, device)).status, 200)
+    assert.equal(uploads.filter((p) => p.endsWith('final.jpg')).length, 1)
+    assert.equal((await call('redeem', { token: '0'.repeat(64) })).status, 404)
+    assert.equal((await call('redeem', { token, capture: 0 })).status, 200)
+    assert.deepEqual(signed, [
+      '/storage/v1/object/sign/photos/' + id + '/final.jpg',
+    ])
+    if (photo) photo.download_expires_at = '2000-01-01T00:00:00Z'
+    assert.equal((await call('redeem', { token })).status, 410)
+    assert.equal(signed.length, 1)
+  },
+)
+Deno.test(
+  'originals require opt-in and QR checks current and saved permissions',
+  async () => {
+    const raw = {
+      id: crypto.randomUUID(),
+      frameId: '00000000-0000-4000-8000-00000000000e',
+      name: 'Original',
+      index: 0,
+      original: true,
+      session: id,
+      count: 1,
+      size: png.size,
+      width: 120,
+      height: 120,
+      token: '9'.repeat(64),
+      created: Date.now(),
+    }
+    const files = { photo: png, thumb: jpg }
+    assert.equal((await call('upload', raw, files, device)).status, 409)
+    uploadRaw = true
+    assert.equal((await call('upload', raw, files, device)).status, 200)
+    assert.ok(uploads.some((p) => p.endsWith(raw.id + '/original.png')))
+    assert.equal((await call('redeem', { token: raw.token })).status, 200)
+    downloadRaw = false
+    assert.equal((await call('redeem', { token: raw.token })).status, 403)
+    downloadRaw = true
+    assert.equal(
+      (
+        await call(
+          'upload',
+          { ...raw, id: crypto.randomUUID(), shareable: false },
+          files,
+          device,
+        )
+      ).status,
+      200,
+    )
+    assert.equal((await call('redeem', { token: raw.token })).status, 404)
+  },
+)

@@ -16,46 +16,38 @@ export const papers = {
   Square: [1800, 1800],
 }
 export const slot = (x, y, w, h) => ({ x, y, w, h, angle: 0, radius: 0 })
-export const presets = [
-  ['Single Portrait', '4 × 6', 1, 1],
-  ['Single Landscape', '6 × 4', 1, 1],
-  ['Double Photo', '4 × 6', 1, 2],
-  ['Classic Photo Strip · 3', '2 × 6', 1, 3],
-  ['Classic Photo Strip · 4', '2 × 6', 1, 4],
-  ['Photo Grid', '4 × 6', 2, 2],
-  ['Square Photo', 'Square', 1, 1],
-].map(([name, layout, cols, rows], i) => {
-  const [width, height] = papers[layout],
-    gap = width * 0.036,
-    w = (width - gap * (cols + 1)) / cols,
-    h = (height - width * 0.15 - gap * (rows + 1)) / rows
-  return {
-    name,
-    layout,
-    id: '00000000-0000-4000-8000-00000000000' + i,
-    width,
-    height,
-    active: true,
-    color: [
-      '#194235',
-      '#9b212d',
-      '#fdf2d7',
-      '#184337',
-      '#932530',
-      '#104035',
-      '#fff1d8',
-    ][i],
-    brand: true,
-    slots: Array.from({ length: rows * cols }, (_, j) =>
-      slot(
-        gap + (j % cols) * (w + gap),
-        gap + Math.floor(j / cols) * (h + gap),
-        w,
-        h,
-      ),
-    ),
-  }
-})
+// Raw has one shutter release. Its pixel dimensions come from the camera.
+export const rawPhoto = {
+  id: '00000000-0000-4000-8000-00000000000e',
+  name: 'Raw Photo (No Frame)',
+  layout: 'Raw',
+  slots: [null],
+  raw: true,
+  active: true,
+}
+export const isDefaultLayout = (id) =>
+  id === rawPhoto.id || /^00000000-0000-4000-8000-00000000000[0-6]$/.test(id)
+export const frameGroups = (frames) => [
+  [rawPhoto.name, frames.filter((f) => f.raw)],
+  ['Custom Frames', frames.filter((f) => !f.raw)],
+]
+export function frameDetails({ slots, width, height, raw }) {
+  if (raw) return '1 photo · Original camera size'
+  const orientation =
+    width === height ? 'Square' : width > height ? 'Landscape' : 'Portrait'
+  return (
+    slots.length +
+    (slots.length === 1 ? ' photo' : ' photos') +
+    ' · ' +
+    orientation
+  )
+}
+export function preferredFrame(settings, frames) {
+  return (
+    frames.find((f) => f.id === settings.frame && f.active && !f.removed) ||
+    rawPhoto
+  )
+}
 export const defaults = {
   event: 'KKC Christmas Party',
   date: '',
@@ -63,8 +55,8 @@ export const defaults = {
   message: 'Capture moments, create memories.',
   greeting: 'Merry Christmas!',
   theme: 'Christmas',
-  frame: presets[0].id,
-  layout: '4 × 6',
+  frame: rawPhoto.id,
+  layout: 'Raw',
   lock: false,
   change: true,
   device: '',
@@ -84,6 +76,11 @@ export const defaults = {
   upload: true,
   quality: 0.92,
   backup: true,
+  saveRaw: true,
+  uploadRaw: false,
+  saveFramed: true,
+  downloadRaw: true,
+  downloadFramed: true,
   sync: true,
   limit: 1000,
   days: 7,

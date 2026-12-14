@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useLocation } from 'react-router-dom'
 import {
   Copy,
   Star,
@@ -15,45 +15,86 @@ import {
 import { Field, Mini, position, useURL } from '../components/UI'
 import { TestCamera, capture } from '../components/Camera'
 import { useBooth } from '../context'
-import { slot, scaleFrame, papers, validSize } from '../lib/model'
+import {
+  slot,
+  scaleFrame,
+  papers,
+  validSize,
+  isDefaultLayout,
+  frameDetails,
+  frameGroups,
+} from '../lib/model'
+import { isBundled } from '../lib/frames'
 import { get, put, remove, getDrafts } from '../lib/store'
-import { compose, decode, inspect, thumb, encode } from '../lib/image'
+import {
+  compose,
+  decode,
+  inspect,
+  thumb,
+  encode,
+  frameBlob,
+} from '../lib/image'
 export function Frames() {
   const { frames, s, save, report, preferred } = useBooth(),
     nav = useNavigate()
+  const upload = useRef()
   const [unsaved, setUnsaved] = useState([])
   useEffect(() => {
-    getDrafts().then(setUnsaved).catch(report)
+    getDrafts()
+      .then((items) => setUnsaved(items.filter((f) => !isDefaultLayout(f.id))))
+      .catch(report)
   }, [report])
   const [search, filter] = useState(''),
-    [sort, order] = useState('Default first'),
+    [sort, order] = useState('Preferred first'),
     [loading, load] = useState(false)
-  async function open(file) {
-    if (!file) return
-    load(true)
+  async function open(files) {
+    if (!files.length || loading) return
+    const pending = []
     try {
-      const { width, height, slots, transparent } = await inspect(file)
-      const frame = {
-        id: crypto.randomUUID(),
-        version: crypto.randomUUID(),
-        layout: 'Custom',
-        width,
-        height,
-        file,
-        transparent,
-        name: file.name.replace(/\.png$/i, '').slice(0, 80) || 'My frame',
-        slots: slots.length
-          ? slots
-          : [slot(0.1 * width, 0.1 * height, 0.8 * width, 0.8 * height)],
-        active: true,
+      for (const [index, file] of files.entries()) {
+        load('Inspecting PNG ' + (index + 1) + ' of ' + files.length + '…')
+        try {
+          const { width, height, slots, transparent } = await inspect(file)
+          if (!transparent)
+            throw Error(
+              'Choose a transparent PNG. This image would cover the photos.',
+            )
+          const frame = {
+            id: crypto.randomUUID(),
+            version: crypto.randomUUID(),
+            layout: 'Custom',
+            width,
+            height,
+            file,
+            transparent,
+            name: file.name.replace(/\.png$/i, '').slice(0, 80) || 'My frame',
+            slots: slots.length
+              ? slots
+              : [slot(0.1 * width, 0.1 * height, 0.8 * width, 0.8 * height)],
+            active: true,
+          }
+          await put('editor-' + frame.id, frame)
+          pending.push(frame.id)
+        } catch (error) {
+          report(Error(file.name + ' · ' + error.message))
+        }
       }
-      await put('editor-' + frame.id, frame)
-      nav('/frames/editor/' + frame.id)
-    } catch (e) {
-      report(e)
+      const [first, ...remaining] = pending
+      if (first) nav('/frames/editor/' + first, { state: { remaining } })
     } finally {
       load(false)
     }
+  }
+  const hidden = frames.filter(
+    (f) => isBundled(f.id) && (f.removed || !f.active),
+  )
+  async function restoreDesigns() {
+    const restored = hidden.map((f) => ({ ...f, active: true, removed: false }))
+    await save(
+      s,
+      frames.map((f) => restored.find((item) => item.id === f.id) || f),
+      restored,
+    )
   }
   async function update(f, op) {
     let next = frames,
@@ -61,10 +102,18 @@ export function Frames() {
       deleted = [],
       settings = s
     if (op === 'duplicate') {
-      const copy = { ...f, id: crypto.randomUUID(), name: f.name + ' copy' }
+      const copy = {
+        ...f,
+        id: crypto.randomUUID(),
+        version: crypto.randomUUID(),
+        name: f.name.slice(0, 90) + ' copy',
+        active: true,
+        file: await frameBlob(f.file),
+      }
       changed = [copy]
       next = [...frames, copy]
     } else if (op === 'default') settings = { ...s, frame: f.id }
+    else if (isDefaultLayout(f.id)) throw Error('Raw Photo is permanent.')
     else if (op === 'delete') {
       if (
         !confirm(
@@ -74,7 +123,8 @@ export function Frames() {
         )
       )
         return
-      if (f.id.startsWith('00000000-0000-4000-8000-00000000000')) {
+      if (isBundled(f.id)) {
+        // The PNG ships with the app. Persist a removal so it stays hidden after reload.
         changed = [{ ...f, active: false, removed: true }]
         next = frames.map((x) => (x.id === f.id ? changed[0] : x))
       } else {
@@ -85,11 +135,11 @@ export function Frames() {
       changed = [{ ...f, active: !f.active }]
       next = frames.map((x) => (x.id === f.id ? changed[0] : x))
     }
-    if (!next.some((x) => x.active))
-      throw Error('Keep at least one enabled frame.')
-    if (!next.some((x) => x.active && x.id === settings.frame))
-      settings = { ...s, frame: next.find((x) => x.active).id }
     await save(settings, next, changed, deleted)
+    if (op === 'delete') {
+      await remove('editor-' + f.id)
+      setUnsaved((items) => items.filter((item) => item.id !== f.id))
+    }
   }
   const items = frames
     .filter(
@@ -100,34 +150,49 @@ export function Frames() {
         ? a.name.localeCompare(b.name)
         : sort === 'Photo count'
           ? a.slots.length - b.slots.length
-          : Number(b.id === s.frame) - Number(a.id === s.frame),
+          : Number(b.id === preferred.id) - Number(a.id === preferred.id),
     )
   return (
     <>
-      <label
-        className="drop"
+      <div
+        className="drop row justify-center"
         id="upload"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault()
-          open(e.dataTransfer.files[0])
+          open(Array.from(e.dataTransfer.files))
         }}
       >
-        <Upload />
-        {loading
-          ? 'Inspecting PNG…'
-          : 'Drop a transparent PNG or choose a file'}
+        <button
+          className="primary"
+          disabled={!!loading}
+          onClick={() => upload.current.click()}
+        >
+          <Upload /> {loading || 'Add Custom Frame'}
+        </button>
         <input
+          ref={upload}
+          multiple
           hidden
           type="file"
           accept="image/png"
           onChange={(e) => {
-            open(e.target.files[0])
+            open(Array.from(e.target.files))
             e.target.value = ''
           }}
         />
-        <small>Up to 12 MB · maximum 24 megapixels</small>
-      </label>
+        <small>
+          Or drop transparent PNGs here · up to 12 MB and 24 megapixels each
+        </small>
+      </div>
+      {hidden.length > 0 && (
+        <button
+          className="self-start"
+          onClick={() => restoreDesigns().catch(report)}
+        >
+          Restore hidden Pascua de Navidad frames ({hidden.length})
+        </button>
+      )}
       {unsaved.map((f) => (
         <Link className="btn" key={f.id} to={'/frames/editor/' + f.id}>
           Resume frame draft · {f.name}
@@ -138,51 +203,88 @@ export function Frames() {
         <Field
           label="Sort"
           value={sort}
-          options={['Default first', 'Name', 'Photo count']}
+          options={['Preferred first', 'Name', 'Photo count']}
           onChange={order}
         />
       </div>
-      <div className="cards">
-        {items.map((f) => (
-          <div className="panel stack" key={f.id}>
-            <div className="example">
-              <Mini frame={f} />
-            </div>
-            <b>{f.name}</b>
-            <small>
-              {f.width} × {f.height} · {f.slots.length} photos ·{' '}
-              {f.active ? 'Enabled' : 'Disabled'}
-            </small>
-            <div className="row">
-              <Link className="btn" to={'/frames/editor/' + f.id}>
-                Edit
-              </Link>
-              {['default', 'duplicate', 'toggle', 'delete'].map((op) => (
-                <button
-                  disabled={op === 'default' && !f.active}
-                  title={op}
-                  key={op}
-                  onClick={() => update(f, op).catch(report)}
+      {frameGroups(items).map(([title, group]) => (
+        <section className="stack" key={title} aria-label={title}>
+          <h3>{title}</h3>
+          {!group.length && (
+            <p>
+              {search
+                ? 'No matches.'
+                : 'Add a transparent PNG or restore the Christmas frames.'}
+            </p>
+          )}
+          <div className="cards">
+            {group.map((f) => {
+              const builtin = isDefaultLayout(f.id)
+              const selected = f.id === preferred.id
+              return (
+                <article
+                  className={
+                    'panel stack frame-card' + (selected ? ' preferred' : '')
+                  }
+                  key={f.id}
                 >
-                  {op === 'default' ? (
-                    <Star fill={f.id === preferred.id ? '#f6bf4d' : 'none'} />
-                  ) : op === 'duplicate' ? (
-                    <Copy />
-                  ) : op === 'toggle' ? (
-                    f.active ? (
-                      'Disable'
-                    ) : (
-                      'Enable'
-                    )
-                  ) : (
-                    <Trash2 />
-                  )}
-                </button>
-              ))}
-            </div>
+                  <div className="example">
+                    <Mini frame={f} />
+                  </div>
+                  <div>
+                    <b>{f.name}</b>
+                    <small>
+                      {frameDetails(f)}{' '}
+                      {!builtin && (
+                        <>
+                          · {f.width} × {f.height}
+                        </>
+                      )}
+                    </small>
+                    {!f.active && <strong>Disabled</strong>}
+                  </div>
+                  <div className="row">
+                    <button
+                      disabled={!f.active}
+                      title="Set as preferred"
+                      aria-pressed={selected}
+                      onClick={() => update(f, 'default').catch(report)}
+                    >
+                      <Star fill={selected ? '#f6bf4d' : 'none'} />{' '}
+                      {selected ? 'Preferred' : 'Prefer'}
+                    </button>
+                    {!builtin && (
+                      <>
+                        <button
+                          title="Duplicate"
+                          onClick={() => update(f, 'duplicate').catch(report)}
+                        >
+                          <Copy />
+                        </button>
+                        <Link className="btn" to={'/frames/editor/' + f.id}>
+                          Edit
+                        </Link>
+                        <button
+                          onClick={() => update(f, 'toggle').catch(report)}
+                        >
+                          {f.active ? 'Disable' : 'Enable'}
+                        </button>
+                        <button
+                          title="Delete"
+                          className="danger"
+                          onClick={() => update(f, 'delete').catch(report)}
+                        >
+                          <Trash2 />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </article>
+              )
+            })}
           </div>
-        ))}
-      </div>
+        </section>
+      ))}
     </>
   )
 }
@@ -191,19 +293,38 @@ export function Editor() {
     { id } = useParams(),
     [initial, set] = useState(null)
   useEffect(() => {
+    if (isDefaultLayout(id)) return
     get('editor-' + id)
       .then((d) => set(d || frames.find((f) => f.id === id)))
       .catch(report)
   }, [frames, id, report])
-  return initial ? (
-    <Workspace initial={initial} />
+  if (isDefaultLayout(id))
+    return (
+      <p>
+        Raw Photo is permanent.{' '}
+        <Link className="btn" to="/frames">
+          Return to Frame Manager
+        </Link>
+      </p>
+    )
+  return initial && initial.id === id && !initial.removed ? (
+    <Workspace key={id} initial={initial} />
   ) : (
     <Link to="/frames">Return to frames</Link>
   )
 }
 function Workspace({ initial }) {
   const { frames, save, s, report } = useBooth(),
-    nav = useNavigate()
+    nav = useNavigate(),
+    { state } = useLocation()
+  const pending = state?.remaining || []
+  function finishDraft() {
+    const [next, ...remaining] = pending
+    nav(next ? '/frames/editor/' + next : '/frames', {
+      replace: true,
+      state: { remaining },
+    })
+  }
   const [f, set] = useState(initial),
     [idx, pick] = useState(0),
     [zoom, magnify] = useState(1),
@@ -333,7 +454,12 @@ function Workspace({ initial }) {
         await compose(f, [], 'Original', s.event),
         true,
       )
-      const updated = { ...f, thumbnail, version: crypto.randomUUID() }
+      const updated = {
+        ...f,
+        name: f.name.trim(),
+        thumbnail,
+        version: crypto.randomUUID(),
+      }
       await save(
         s,
         frames.some((x) => x.id === f.id)
@@ -342,7 +468,7 @@ function Workspace({ initial }) {
         [updated],
       )
       await remove(key)
-      nav('/frames')
+      finishDraft()
     } catch (e) {
       report(e)
     } finally {
@@ -371,6 +497,7 @@ function Workspace({ initial }) {
     <>
       <div className="row">
         <Link to="/frames">← Frames</Link>
+        {pending.length > 0 && <small>{pending.length} more to review</small>}
         <Field
           label="Frame name"
           maxLength={95}
@@ -457,7 +584,7 @@ function Workspace({ initial }) {
           </div>
         </div>
         <section className="panel stack">
-          <h3>Photo slots</h3>
+          <h3>Photo slots · {f.slots.length}</h3>
           <div className="row">
             {f.slots.map((_, j) => (
               <button
@@ -594,7 +721,7 @@ function Workspace({ initial }) {
           <button
             onClick={async () => {
               await remove(key)
-              nav('/frames')
+              finishDraft()
             }}
           >
             Discard draft

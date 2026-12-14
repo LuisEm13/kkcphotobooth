@@ -4,6 +4,8 @@ import {
   useEffect,
   useState,
   useCallback,
+  useMemo,
+  useRef,
 } from 'react'
 import { get, put, list, credential, atomic, explain } from './lib/store'
 import {
@@ -15,13 +17,14 @@ import {
   sync,
   enqueue,
 } from './lib/cloud'
-import { defaults, presets } from './lib/model'
+import { defaults, isDefaultLayout, preferredFrame } from './lib/model'
+import { catalog, migrateLocalFrame } from './lib/frames'
 const Context = createContext(null)
 export const useBooth = () => useContext(Context)
 export function Provider({ children }) {
-  const [{ settings: s, frames }, setConfig] = useState({
+  const [{ settings: s, frames: configuredFrames }, setConfig] = useState({
     settings: defaults,
-    frames: presets,
+    frames: [],
   })
   const [trusted, setTrust] = useState(false),
     [ready, setReady] = useState(false),
@@ -31,8 +34,11 @@ export function Provider({ children }) {
     [full, setFull] = useState(!!document.fullscreenElement)
   const report = useCallback((e) => tell(explain(e)), [])
   const [draft, setDraft] = useState(null)
+  const revision = useRef(0)
+  const frames = useMemo(() => catalog(configuredFrames), [configuredFrames])
   useEffect(() => {
     let allowed = false
+    let checked = false
     const update = () => list('queue').then(setJobs).catch(report)
     const revoked = () => {
       setTrust(false)
@@ -46,12 +52,32 @@ export function Provider({ children }) {
       if (navigator.onLine && allowed) sync().catch(report)
     }
     const fullscreen = () => setFull(!!document.fullscreenElement)
+    const setupCode = () => location.hash.match(/^#setup=([a-f0-9]{64})$/)?.[1]
+    // Opening a setup link on the current route only changes the fragment.
+    const onHashChange = () => {
+      if (setupCode()) location.reload()
+    }
+    const onFocus = async () => {
+      // The station launcher may have paired another tab in this profile.
+      if (
+        checked &&
+        !allowed &&
+        /^\/(settings|dashboard)\/?$/.test(location.pathname)
+      ) {
+        const paired = cloud
+          ? await credential()
+          : import.meta.env.DEV && (await get('localStation'))
+        if (paired) location.reload()
+      }
+    }
     const events = {
       online: check,
       offline: check,
       'booth-data': update,
       revoked: revoked,
       fullscreenchange: fullscreen,
+      hashchange: onHashChange,
+      focus: () => onFocus().catch(report),
     }
     Object.entries(events).forEach(([k, v]) => window.addEventListener(k, v))
     const timer = setInterval(async () => {
@@ -68,20 +94,36 @@ export function Provider({ children }) {
       }
     }, 15000)
     async function boot() {
-      const code = location.hash.match(/^#setup=([a-f0-9]{64})$/)?.[1]
+      const code = setupCode()
       if (code) {
-        history.replaceState(null, '', location.pathname)
-        await pair(code)
-        tell('This station is ready. Open Settings to manage your event.')
+        history.replaceState(
+          history.state,
+          '',
+          location.pathname + location.search,
+        )
+        try {
+          await pair(code)
+          tell('This station is ready.')
+        } catch (error) {
+          // A spent invite must not hide an existing valid station or its data.
+          if (cloud || !import.meta.env.DEV || !(await get('localStation')))
+            report(error)
+        }
       }
       allowed = cloud
         ? !!(await credential())
         : import.meta.env.DEV && !!(await get('localStation'))
+      checked = true
       setTrust(allowed)
       const config = await get('config')
-      if (config) setConfig(config)
+      if (config)
+        setConfig({
+          frames: config.frames.map(migrateLocalFrame),
+          settings: { ...defaults, ...config.settings },
+        })
       const id = sessionStorage.getItem('session')
       if (id) setDraft((await get(id, 'drafts')) || null)
+      const startRevision = revision.current
       setReady(true)
       update()
       if (
@@ -89,8 +131,14 @@ export function Provider({ children }) {
         navigator.onLine &&
         !location.pathname.startsWith('/download/')
       ) {
-        const remote = await loadConfig(allowed)
-        if (!(await list('queue')).length) setConfig(remote)
+        const remote = await loadConfig(allowed, report)
+        if (
+          !(await list('queue')).length &&
+          revision.current === startRevision
+        ) {
+          setConfig(remote)
+          await put('config', remote)
+        }
         if (allowed) sync().catch(report)
       }
     }
@@ -111,12 +159,27 @@ export function Provider({ children }) {
   }, [notice])
   const save = async (settings, next = frames, updates = [], deleted = []) => {
     if (!trusted) throw Error('Station setup required.')
-    const config = { settings, frames: next }
+    if (
+      updates.some((f) => isDefaultLayout(f.id)) ||
+      deleted.some(isDefaultLayout)
+    )
+      throw Error('Raw Photo is read-only.')
+    const preferred = preferredFrame(settings, next)
+    const config = {
+      settings: {
+        ...defaults,
+        ...settings,
+        frame: preferred.id,
+        layout: preferred.layout,
+      },
+      frames: next.filter((f) => !isDefaultLayout(f.id)),
+    }
+    revision.current++
     const entries = [['app', 'config', config]]
     if (cloud) {
       for (const frame of updates)
         entries.push(enqueue('frame', frame.id, { frame }))
-      entries.push(enqueue('settings', 'event', { settings }))
+      entries.push(enqueue('settings', 'event', { settings: config.settings }))
       for (const id of deleted) entries.push(enqueue('removeFrame', id))
     }
     await atomic(entries)
@@ -130,14 +193,15 @@ export function Provider({ children }) {
     )
   }
   const change = useCallback(
-    (d) => {
+    (d, { requireStorage, alreadySaved } = {}) => {
+      if (requireStorage) return put(d.id, d, 'drafts').then(() => setDraft(d))
       setDraft(d)
       if (!d) {
         sessionStorage.removeItem('session')
         return
       }
       sessionStorage.setItem('session', d.id)
-      return put(d.id, d, 'drafts').catch(report)
+      if (!alreadySaved) return put(d.id, d, 'drafts').catch(report)
     },
     [report],
   )
@@ -151,12 +215,8 @@ export function Provider({ children }) {
       tell('Fullscreen is unavailable in this browser.')
     }
   }
-  const enabled = frames.filter((f) => f.active)
-  const preferred =
-    enabled.find((f) => f.id === s.frame) ||
-    enabled.find((f) => f.layout === s.layout) ||
-    enabled[0] ||
-    presets[0]
+  const enabled = frames.filter((f) => f.active && !f.removed)
+  const preferred = preferredFrame(s, enabled)
   return (
     <Context.Provider
       value={{

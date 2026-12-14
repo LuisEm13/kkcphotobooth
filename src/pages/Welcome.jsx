@@ -5,8 +5,17 @@ import { Fullscreen, useURL } from '../components/UI'
 import { unlock } from '../lib/audio'
 import { remove } from '../lib/store'
 export default function Welcome() {
-  const { s, preferred, change, draft, online, full, fullscreen, report } =
-      useBooth(),
+  const {
+      s,
+      preferred,
+      enabled,
+      change,
+      draft,
+      online,
+      full,
+      fullscreen,
+      report,
+    } = useBooth(),
     navigate = useNavigate(),
     bg = useURL(s.background),
     logo = useURL(s.logo)
@@ -18,9 +27,13 @@ export default function Welcome() {
       id: crypto.randomUUID(),
       frame: preferred,
       shots: [],
-      filter: s.filter,
+      filter: preferred.raw ? 'Original' : s.filter,
       stage:
-        s.lock || !s.change ? (s.allowFilters ? 'filter' : 'camera') : 'frame',
+        enabled.length > 1 && !s.lock && s.change
+          ? 'frame'
+          : preferred.raw || !s.allowFilters
+            ? 'camera'
+            : 'filter',
       created: Date.now(),
     })
     navigate('/photobooth')
@@ -63,7 +76,7 @@ export default function Welcome() {
           <button
             className="glass"
             title="Settings"
-            onClick={() => navigate('/dashboard')}
+            onClick={() => navigate('/settings')}
           >
             <Settings />
           </button>

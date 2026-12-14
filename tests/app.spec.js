@@ -1,5 +1,8 @@
+import { unlock } from './admin'
 import { test, expect } from '@playwright/test'
 import sharp from 'sharp'
+import JSZip from 'jszip'
+import { readFile } from 'node:fs/promises'
 const pair = '/#setup=' + 'a'.repeat(64)
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 test('guest landing, management guard and mobile', async ({ page }) => {
@@ -18,17 +21,46 @@ test('guest landing, management guard and mobile', async ({ page }) => {
   await page.waitForTimeout(1300)
   await page.screenshot({ path: 'test-results/mobile.png' })
   await button(page, 'Start Photo Booth').click()
-  await expect(page.getByText('Choose your frame')).toBeVisible()
+  await expect(page.locator('.tile')).toHaveCount(8)
+  await expect(page.locator('.chosen')).toContainText('Raw Photo (No Frame)')
+  await button(page, 'Continue').click()
+  await expect(button(page, 'Take Photo')).toBeVisible()
   expect(await page.evaluate(() => document.body.scrollWidth)).toBe(390)
-  const landscape = await page.locator('.tile').filter({hasText:'Single Landscape'}).locator('.mini').boundingBox()
-  expect(landscape.width / landscape.height).toBeCloseTo(1.5, 2)
   await page.goto('/download/bad')
   await expect(page.getByText('Invalid download link.')).toBeVisible()
+})
+test('Settings accepts a same-tab setup link and remembers this profile', async ({
+  page,
+  browser,
+}) => {
+  await page.goto('/settings')
+  await expect(page.getByText(/trusted event station/)).toBeVisible()
+  await page.evaluate(() => {
+    location.hash = 'setup=' + 'a'.repeat(64)
+  })
+  await unlock(page)
+  await expect(page).toHaveURL(/\/settings$/)
+  await page.getByText('Lock management').click()
+  await page.getByLabel('Administrator password').fill('not-the-right-password')
+  await page.getByText('Unlock management', { exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('Incorrect')
+  await unlock(page)
+  await page.getByRole('link', { name: 'Frame Manager' }).click()
+  await expect(button(page, 'Add Custom Frame')).toBeVisible()
+  await page.goto('/')
+  await page.getByTitle('Settings').click()
+  await unlock(page)
+  await expect(button(page, 'Save Settings')).toBeVisible()
+  const guest = await browser.newPage()
+  await guest.goto(page.url())
+  await expect(guest.getByText(/trusted event station/)).toBeVisible()
+  await guest.close()
 })
 test('station frame PNG and editor', async ({ page }) => {
   await page.goto(pair)
   await expect(page.getByText(/station is ready/)).toBeVisible()
   await page.goto('/frames')
+  await unlock(page)
   const file = await sharp(
     Buffer.from(
       '<svg width="600" height="800"><rect width="600" height="800" fill="none" stroke="red" stroke-width="100"/></svg>',
@@ -46,20 +78,26 @@ test('station frame PNG and editor', async ({ page }) => {
   await expect(page.locator('.area')).toHaveCount(1)
   await button(page, 'Sample preview').click()
   await expect(page.getByAltText('Composed preview')).toBeVisible()
-  const pixels = await page.getByAltText('Composed preview').evaluate(async image => {
-    await image.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width=600
-    canvas.height=800
-    const ctx=canvas.getContext('2d')
-    ctx.drawImage(image,0,0)
-    return [ctx.getImageData(5,5,1,1).data[0], ctx.getImageData(300,400,1,1).data[1]]
-  })
+  const pixels = await page
+    .getByAltText('Composed preview')
+    .evaluate(async (image) => {
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = 600
+      canvas.height = 800
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(image, 0, 0)
+      return [
+        ctx.getImageData(5, 5, 1, 1).data[0],
+        ctx.getImageData(300, 400, 1, 1).data[1],
+      ]
+    })
   expect(pixels[0]).toBeGreaterThan(240)
   expect(pixels[1]).toBeGreaterThan(15)
   await button(page, 'Save frame').click()
   await expect(page.getByText('Holly', { exact: true })).toBeVisible()
   await page.reload()
+  await unlock(page)
   await expect(page.getByText('Holly', { exact: true })).toBeVisible()
 })
 test('capture, retake, download, gallery, print and export', async ({
@@ -70,12 +108,13 @@ test('capture, retake, download, gallery, print and export', async ({
   await page.goto(pair)
   await expect(page.getByText(/station is ready/)).toBeVisible()
   await page.goto('/settings')
+  await unlock(page)
   await page.getByLabel('Countdown (seconds)').fill('1')
   await button(page, 'Save Settings').click()
   await expect(page.getByText(/Saved on/)).toBeVisible()
   await page.goto('/')
   await button(page, 'Start Photo Booth').click()
-  await page.getByText('Double Photo').first().click()
+  await page.locator('.tile').filter({ hasText: 'Double' }).click()
   await page.waitForTimeout(600)
   await page.screenshot({ path: 'test-results/frames.png' })
   await button(page, 'Continue').click()
@@ -97,37 +136,134 @@ test('capture, retake, download, gallery, print and export', async ({
   await button(page, 'Download Photo').click()
   const meta = await sharp(await (await event).path()).metadata()
   expect([meta.width, meta.height, meta.format]).toEqual([1200, 1800, 'png'])
+  await expect(button(page, 'Download Original 1')).toBeEnabled()
+  const originalDownload = page.waitForEvent('download')
+  await button(page, 'Download Original 1').click()
+  const originalBytes = await readFile(await (await originalDownload).path())
   await button(page, 'Print Photo').click()
   await expect(page.getByText('Print preview')).toBeVisible()
   await page.getByTitle('Close').click()
   await button(page, 'Start New Session').click()
   await expect(button(page, 'Start Photo Booth')).toBeVisible()
   await page.goto('/gallery')
-  await expect(page.getByText('Local only', { exact: true })).toBeVisible()
+  await unlock(page)
+  await expect(page.getByText('Local only', { exact: true })).toHaveCount(3)
   await button(page, 'Select all').click()
   const zip = page.waitForEvent('download')
-  await button(page, 'Download selected (1)').click()
-  expect((await zip).suggestedFilename()).toMatch(/zip$/)
+  await button(page, 'Download selected (3)').click()
+  const contents = await JSZip.loadAsync(
+    await readFile(await (await zip).path()),
+  )
+  expect(contents.file(/^originals\/.*\.png$/)).toHaveLength(2)
+  expect(contents.file(/\.jpg$/)).toHaveLength(1)
+  const stored = await contents
+    .file(/^originals\/.*-1\.png$/)[0]
+    .async('nodebuffer')
+  expect(stored.equals(originalBytes)).toBe(true)
   page.on('dialog', (d) => d.accept())
   await button(page, 'Delete selected').click()
   await expect(page.getByText('No photos to show.')).toBeVisible()
   expect(errors).toEqual([])
 })
+test('raw retention and guest permissions are independent of framed output', async ({
+  page,
+}) => {
+  await page.goto(pair)
+  await expect(page.getByText(/station is ready/)).toBeVisible()
+  await page.goto('/settings')
+  await unlock(page)
+  await expect(
+    page.getByLabel('Upload raw photos to Supabase'),
+  ).not.toBeChecked()
+  await expect(page.getByLabel('Save raw photos locally')).toBeChecked()
+  await page.getByLabel('Countdown (seconds)').fill('1')
+  await page
+    .getByLabel('Default filter for custom frames')
+    .selectOption('Sepia')
+  await page.getByLabel('Allow guests to download originals').uncheck()
+  await page.getByLabel('Save final framed photos').uncheck()
+  await page.getByLabel('Skip frame selection at start').check()
+  await button(page, 'Save Settings').click()
+  await expect(page.getByText(/Saved on/)).toBeVisible()
+  await page.goto('/')
+  await button(page, 'Start Photo Booth').click()
+  await expect(page.getByText(/Connected/)).toBeVisible()
+  await button(page, 'Mirror preview off').click()
+  await button(page, 'Take Photo').click()
+  await expect(page.getByAltText('Final photo')).toBeVisible()
+  await expect(page.getByLabel('Download format')).toHaveCount(0)
+  await expect(button(page, 'Download Photo')).toHaveCount(0)
+  await expect(page.getByLabel('Change Filter')).toHaveCount(0)
+  const same = await page.evaluate(async () => {
+    const { get } = await import('/src/lib/store.js')
+    const id = sessionStorage.getItem('session')
+    const draft = await get(id, 'drafts')
+    const original = draft.shots[0]
+    const preview = await (
+      await fetch(document.querySelector('img.final').src)
+    ).blob()
+    const digest = async (file) =>
+      String(
+        new Uint8Array(
+          await crypto.subtle.digest('SHA-256', await file.arrayBuffer()),
+        ),
+      )
+    return (
+      original.type === 'image/png' &&
+      draft.filter === 'Original' &&
+      !draft.mirrors[0] &&
+      (await digest(original)) === (await digest(preview))
+    )
+  })
+  expect(same).toBe(true)
+  await button(page, 'Start New Session').click()
+  await expect(button(page, 'Start Photo Booth')).toBeVisible()
+  const saved = await page.evaluate(async () => {
+    const { get, list } = await import('/src/lib/store.js')
+    const photos = await list('photos')
+    return [
+      photos.length,
+      photos[0].original,
+      photos[0].shareable,
+      (await get(photos[0].id, 'files')).type,
+      (await list('queue')).length,
+      (await list('drafts')).length,
+    ]
+  })
+  expect(saved).toEqual([1, true, false, 'image/png', 0, 0])
+})
 test('production offline single capture and reload', async ({
   page,
   context,
 }) => {
+  await context.route('https://*.supabase.co/**', (route) => route.abort())
   await page.goto('http://localhost:4186/')
   await page.evaluate(() => navigator.serviceWorker.ready)
   await page.reload()
   await context.setOffline(true)
   await button(page, 'Start Photo Booth').click()
+  await expect(page.locator('.tile')).toHaveCount(8)
+  await page
+    .locator('.tile img')
+    .evaluateAll((images) => Promise.all(images.map((img) => img.decode())))
   await button(page, 'Continue').click()
-  await button(page, 'Continue').click()
+  await expect(page.getByText(/Connected/)).toBeVisible()
+  const size = await page
+    .locator('video')
+    .evaluate((v) => [v.videoWidth, v.videoHeight])
   await button(page, 'Take Photo').click()
   await expect(page.getByAltText('Final photo')).toBeVisible({ timeout: 18000 })
   await page.reload()
   await expect(page.getByAltText('Final photo')).toBeVisible()
+  await expect(page.getByLabel('Change Filter')).toHaveCount(0)
+  for (const format of ['PNG', 'JPEG']) {
+    await page.getByLabel('Download format').selectOption(format)
+    const pending = page.waitForEvent('download')
+    await button(page, 'Download Photo').click()
+    const meta = await sharp(await (await pending).path()).metadata()
+    expect([meta.width, meta.height]).toEqual(size)
+    expect(meta.format).toBe(format.toLowerCase())
+  }
 })
 test('camera denial, retry, fullscreen and station locking', async ({
   page,
@@ -153,8 +289,8 @@ test('camera denial, retry, fullscreen and station locking', async ({
   await expect(page.getByRole('alert')).toContainText('permission denied')
   await button(page, 'Retry').click()
   await expect(page.getByText(/Connected/)).toBeVisible()
-  await button(page, 'Mirror on').click()
-  await expect(button(page, 'Mirror off')).toBeVisible()
+  await button(page, 'Mirror preview off').click()
+  await expect(button(page, 'Mirror preview on')).toBeVisible()
 })
 test('simulated cloud pairs, queues offline, resumes once, and renders a QR download', async ({
   page,
@@ -166,7 +302,7 @@ test('simulated cloud pairs, queues offline, resumes once, and renders a QR down
   const headers = {
     'access-control-allow-origin': origin,
     'access-control-allow-methods': 'POST,OPTIONS',
-    'access-control-allow-headers': 'apikey,x-device,content-type',
+    'access-control-allow-headers': 'apikey,x-device,x-admin,content-type',
   }
   await page.route('https://kkc.invalid/**', async (route) => {
     const req = route.request()
@@ -187,17 +323,29 @@ test('simulated cloud pairs, queues offline, resumes once, and renders a QR down
       data = JSON.parse(form.get('data'))
     const expires = new Date(Date.now() + 604800000).toISOString()
     let json = {}
+    if (action === 'adminStatus') json = { setup: false }
+    if (action === 'adminUnlock') json = { session: 'a'.repeat(64) }
+    if (action === 'gallery') json = { items: [] }
     if (action === 'pair') json = { credential: 'b'.repeat(64), expires }
     if (action === 'config' || action === 'public')
       json = {
-        settings: { lock: true, allowFilters: false, countdown: 1 },
+        settings: {
+          lock: true,
+          allowFilters: false,
+          countdown: 1,
+          uploadRaw: true,
+          backup: false,
+        },
         frames: [],
       }
     if (action === 'upload') {
       expect(req.headers()['x-device']).toBe('b'.repeat(64))
       uploads++
       token = data.token
-      expect(form.get('photo').type).toBe('image/jpeg')
+      expect(req.headers().apikey).toBe('sb_publishable_test')
+      expect(form.get('capture0')).toBeNull()
+      expect(form.get('photo').type).toBe('image/png')
+      expect(data.original).toBe(true)
       expect(form.get('thumb').size).toBeLessThan(1000000)
       json = { expires }
     }
@@ -220,8 +368,123 @@ test('simulated cloud pairs, queues offline, resumes once, and renders a QR down
   await context.setOffline(false)
   await expect(page.getByText('Scan to download')).toBeVisible()
   expect(uploads).toBe(1)
+  await page.goto(origin + '/gallery')
+  await unlock(page)
+  const exportButton = button(page, 'Download All Photos · ZIP')
+  await expect(exportButton).toBeEnabled()
+  // Load the on-demand ZIP module on the dev server before disconnecting.
+  const warm = page.waitForEvent('download')
+  await exportButton.click()
+  await warm
+  await context.setOffline(true)
+  await unlock(page)
+  const exportEvent = page.waitForEvent('download')
+  await exportButton.click()
+  const zip = await JSZip.loadAsync(
+    await readFile(await (await exportEvent).path()),
+  )
+  expect(zip.file(/^originals\/.+\.png$/)).toHaveLength(1)
+  await context.setOffline(false)
   await page.setViewportSize({ width: 375, height: 812 })
-  await page.goto(origin + '/download/' + token)
+  await page.goto(origin + '/download/share#' + token)
   await expect(page.getByAltText('Your photo')).toBeVisible()
   expect(uploads).toBe(1)
+})
+test('Pascua de Navidad fits one photo in a 4 x 6 print with the poster artwork intact', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await button(page, 'Start Photo Booth').click()
+  const frame = page
+    .locator('.tile')
+    .filter({ has: page.getByText('Pascua de Navidad', { exact: true }) })
+  await expect(frame).toContainText('1 photo')
+  await frame.click()
+  await button(page, 'Continue').click()
+  await button(page, 'Continue').click()
+  await button(page, 'Take Photo').click()
+  await expect(page.getByAltText('Final photo')).toBeVisible({ timeout: 18000 })
+  await page.getByLabel('Download format').selectOption('PNG')
+  const result = page.waitForEvent('download')
+  await button(page, 'Download Photo').click()
+  const image = sharp(await (await result).path())
+  const { data, info } = await image
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  expect([info.width, info.height]).toEqual([1200, 1800])
+  const sample = (x, y) => [
+    ...data.subarray((y * info.width + x) * 3, (y * info.width + x) * 3 + 3),
+  ]
+  // Chromium's fake camera is green. Only the middle should show it.
+  expect(sample(600, 900)[1]).toBeGreaterThan(80)
+  for (const [x, y] of [
+    [25, 900],
+    [1175, 900],
+    [600, 1660],
+  ]) {
+    const [red, green] = sample(x, y)
+    expect(red).toBeGreaterThan(green)
+  }
+})
+
+test('all seven Navidad layouts show each capture in order with the print overlay', async ({
+  page,
+}) => {
+  const frames = JSON.parse(await readFile('src/event-frame.json', 'utf8'))
+  await page.goto('/')
+  await button(page, 'Start Photo Booth').click()
+  const tiles = page
+    .getByRole('region', { name: 'Custom Frames' })
+    .locator('.tile')
+  await expect(tiles).toHaveCount(7)
+  await expect(tiles.locator('strong')).toHaveText(frames.map((f) => f.name))
+  await tiles.nth(5).click()
+  await page
+    .locator('.tile img')
+    .evaluateAll((images) => Promise.all(images.map((img) => img.decode())))
+  await page.screenshot({ path: 'test-results/navidad.png', fullPage: true })
+  const rendered = await page.evaluate(async (frames) => {
+    const { compose, canvas, encode, inspect } =
+      await import('/src/lib/image.js')
+    const samples = []
+    for (const color of ['#478abb', '#39a869', '#a54d45', '#ddb151']) {
+      const c = canvas(320, 240)
+      const ctx = c.getContext('2d')
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, c.width, c.height)
+      samples.push(await encode(c, 'image/png'))
+    }
+    const results = []
+    for (const frame of frames) {
+      const { slots } = await inspect(frame.artwork)
+      const c = await compose(
+        { ...frame, file: frame.artwork },
+        samples,
+        'Original',
+        'KKC',
+      )
+      const colors = frame.slots.map((p) =>
+        Array.from(
+          c.getContext('2d').getImageData(p.x + p.w / 2, p.y + p.h / 2, 1, 1)
+            .data,
+        ),
+      )
+      results.push({ size: [c.width, c.height], colors, holes: slots.length })
+    }
+    return results
+  }, frames)
+  const counts = [1, 1, 2, 3, 4, 4, 1]
+  for (const [i, r] of rendered.entries()) {
+    expect(r.holes).toBe(counts[i])
+    expect(r.size).toEqual([frames[i].width, frames[i].height])
+    expect(r.colors).toEqual(
+      [
+        [71, 138, 187, 255],
+        [57, 168, 105, 255],
+        [165, 77, 69, 255],
+        [221, 177, 81, 255],
+      ].slice(0, counts[i]),
+    )
+  }
 })

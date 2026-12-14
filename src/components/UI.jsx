@@ -4,6 +4,10 @@ import { useBooth } from '../context'
 export function useURL(file) {
   const [url, set] = useState()
   useEffect(() => {
+    if (typeof file === 'string') {
+      set(file)
+      return
+    }
     if (!file) {
       set(undefined)
       return
@@ -84,15 +88,22 @@ export function Field({
 }
 export function Mini({ frame: f }) {
   const { s } = useBooth(),
-    url = useURL(f.thumbnail || f.file)
-  if (f.thumbnail) return <img className="mini" src={url} alt={f.name} />
+    url = useURL(f.thumbnail || f.preview || f.file)
+  if (f.raw)
+    return (
+      <div className="raw-icon">
+        <Camera aria-hidden />
+      </div>
+    )
+  if (f.thumbnail)
+    return <img className="mini w-full h-full" src={url} alt={f.name} />
   return (
     <div
       className="mini"
       style={{
         aspectRatio: f.width / f.height,
         background: f.color || 'white',
-        height: `min(100cqh, ${100 * f.height / f.width}cqw)`,
+        height: `min(100cqh, ${(100 * f.height) / f.width}cqw)`,
         maxWidth: '100%',
       }}
     >

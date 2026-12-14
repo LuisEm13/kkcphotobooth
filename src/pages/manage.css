@@ -121,13 +121,30 @@ progress {
   width: 100%;
   accent-color: var(--red);
 }
+.frame-card {
+  gap: 0.8rem;
+}
+.frame-card.preferred {
+  box-shadow: 0 0 0 2px #d8a541;
+}
+.frame-card small {
+  display: block;
+  margin-top: 0.25rem;
+}
+.frame-card .row {
+  margin-top: auto;
+}
+.frame-card .example {
+  background: #edf1ee;
+  border-radius: 10px;
+  padding: 0.6rem;
+}
 .drop {
   border: 2px dashed #98a99c;
   border-radius: 18px;
   background: white;
   align-items: center;
-  padding: 2rem;
-  cursor: pointer;
+  padding: 1.2rem;
   text-align: center;
 }
 .drop:hover {

@@ -2,10 +2,10 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Save } from 'lucide-react'
 import { useBooth } from '../context'
-import { Field, useURL, Fullscreen } from '../components/UI'
+import { Field, useURL, Fullscreen, Mini } from '../components/UI'
 import { TestCamera, Resolution } from '../components/Camera'
 import { check } from '../lib/image'
-import { filters, papers } from '../lib/model'
+import { filters, papers, frameGroups, frameDetails } from '../lib/model'
 import { unlock, tone } from '../lib/audio'
 const groups = [
   [
@@ -18,10 +18,9 @@ const groups = [
     ['theme', 'Theme', ['Christmas', 'Minimalist', 'Classic']],
   ],
   [
-    'Frames',
-    ['layout', 'Default layout', Object.keys(papers)],
-    ['change', 'Allow frame changes'],
-    ['lock', 'Lock default frame'],
+    'Capture mode',
+    ['change', 'Allow guests to switch modes'],
+    ['lock', 'Skip frame selection at start'],
   ],
   ['Camera', ['mirror', 'Mirror camera']],
   [
@@ -30,7 +29,7 @@ const groups = [
     ['delay', 'Delay between shots (seconds)', 0.2, 30, 0.1],
     ['retake', 'Individual retakes'],
     ['allowFilters', 'Allow filter selection'],
-    ['filter', 'Default filter', Object.keys(filters)],
+    ['filter', 'Default filter for custom frames', Object.keys(filters)],
     ['flash', 'Camera flash'],
     ['animations', 'Animations'],
   ],
@@ -43,9 +42,14 @@ const groups = [
   ],
   [
     'Storage',
-    ['upload', 'Automatic cloud upload'],
+    ['saveRaw', 'Save raw photos locally'],
+    ['uploadRaw', 'Upload raw photos to Supabase'],
+    ['saveFramed', 'Save final framed photos'],
+    ['upload', 'Automatically upload saved framed photos'],
+    ['downloadRaw', 'Allow guests to download originals'],
+    ['downloadFramed', 'Allow guests to download framed photos'],
     ['quality', 'JPEG quality', 0.6, 1, 0.01],
-    ['backup', 'Keep local backup after sync'],
+    ['backup', 'Keep framed backup after sync'],
     ['sync', 'Automatically retry uploads'],
     ['limit', 'Estimated storage limit (MB)', 1, 100000],
     ['days', 'QR expiration (days)', 1, 365],
@@ -100,16 +104,12 @@ function Asset({ name, file, set }) {
 }
 export default function SettingsPage() {
   const { s, enabled, save, report, preferred } = useBooth(),
-    [values, edit] = useState({ ...s, frame: preferred.id }),
+    [edits, edit] = useState({}),
     [test, show] = useState(false)
+  const choice = enabled.find((f) => f.id === edits.frame) || preferred
+  const values = { ...s, ...edits, frame: choice.id, layout: choice.layout }
   function set(k, v) {
-    edit((prev) => ({
-      ...prev,
-      [k]: v,
-      ...(k === 'layout'
-        ? { frame: enabled.find((f) => f.layout === v)?.id || prev.frame }
-        : {}),
-    }))
+    edit((prev) => ({ ...prev, [k]: v }))
   }
   return (
     <form
@@ -163,21 +163,38 @@ export default function SettingsPage() {
                   file={values[k]}
                   set={(v) =>
                     edit({
-                      ...values,
+                      ...edits,
                       [k]: v,
                       [k + 'Version']: crypto.randomUUID(),
                     })
                   }
                 />
               ))}
-            {title === 'Frames' && (
+            {title === 'Capture mode' && (
               <>
-                <Field
-                  label="Default frame"
-                  value={values.frame}
-                  options={enabled.map((f) => [f.id, f.name])}
-                  onChange={(v) => set('frame', v)}
-                />
+                <label>
+                  Preferred capture mode
+                  <select
+                    value={choice.id}
+                    onChange={(e) => set('frame', e.target.value)}
+                  >
+                    {frameGroups(enabled).map(
+                      ([title, frames]) =>
+                        frames.length > 0 && (
+                          <optgroup key={title} label={title}>
+                            {frames.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.name} · {frameDetails(f)}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ),
+                    )}
+                  </select>
+                </label>
+                <div className="example">
+                  <Mini frame={choice} />
+                </div>
                 <Link className="btn" to="/frames">
                   Manage available frames
                 </Link>
@@ -203,6 +220,13 @@ export default function SettingsPage() {
               </button>
             )}
           </div>
+          {title === 'Storage' && (
+            <small>
+              Originals use full-resolution PNG. Uploads are off by default. QR
+              sharing needs the matching upload and guest download options
+              enabled. Unsynced files stay on this station.
+            </small>
+          )}
           {title === 'Camera' && test && (
             <div
               onClick={(e) => {

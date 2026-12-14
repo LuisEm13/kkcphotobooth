@@ -45,6 +45,7 @@ export function useCamera(device, resolution) {
         current = await media.getUserMedia({
           audio: false,
           video: {
+            resizeMode: { ideal: 'none' },
             width: { ideal: Math.round((resolution * 16) / 9) },
             height: { ideal: resolution },
             ...(id ? { deviceId: { exact: id } } : { facingMode: 'user' }),
@@ -183,7 +184,7 @@ export function CameraControls({ cam, disabled, onSelect }) {
     </div>
   )
 }
-export async function capture(video, mirror) {
+export async function capture(video, mirror = false) {
   if (!video?.videoWidth || video.readyState < 2 || !video.srcObject?.active)
     throw Error('Photo capture failed. Reconnect your camera and retry.')
   const c = canvas(video.videoWidth, video.videoHeight),
@@ -193,7 +194,7 @@ export async function capture(video, mirror) {
     ctx.scale(-1, 1)
   }
   ctx.drawImage(video, 0, 0)
-  return encode(c, 'image/jpeg', 0.98)
+  return encode(c, 'image/png')
 }
 export function TestCamera({ s, select, onPhoto }) {
   const cam = useCamera(s.device, s.resolution)

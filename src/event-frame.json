@@ -1,0 +1,242 @@
+[
+  {
+    "id": "00000000-0000-4000-8000-000000000007",
+    "version": "df600e62-43fd-4228-8a30-560b3d798bef",
+    "name": "Pascua de Navidad",
+    "artwork": "/frames/Pascua-de-Navidad-KKC-2026.png",
+    "layout": "4 × 6",
+    "width": 1200,
+    "height": 1800,
+    "active": true,
+    "brand": false,
+    "color": "#570908",
+    "transparent": true,
+    "slots": [
+      {
+        "x": 72,
+        "y": 358,
+        "w": 1056,
+        "h": 1166,
+        "angle": 0,
+        "radius": 0
+      }
+    ],
+    "preview": "/frames/previews/KKC-2026.webp"
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000000008",
+    "version": "bce1e514-f1db-424a-a151-022833d4cbb3",
+    "name": "Pascua de Navidad · Landscape",
+    "artwork": "/frames/Pascua-de-Navidad-Landscape.png",
+    "layout": "6 × 4",
+    "width": 1800,
+    "height": 1200,
+    "active": true,
+    "brand": false,
+    "color": "#570908",
+    "transparent": true,
+    "slots": [
+      {
+        "x": 58,
+        "y": 196,
+        "w": 1685,
+        "h": 778,
+        "angle": 0,
+        "radius": 0
+      }
+    ],
+    "preview": "/frames/previews/Landscape.webp"
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000000009",
+    "version": "6dd7374d-60cd-4d2c-ae13-8ecf8efcd720",
+    "name": "Pascua de Navidad · Double",
+    "artwork": "/frames/Pascua-de-Navidad-Double.png",
+    "layout": "4 × 6",
+    "width": 1200,
+    "height": 1800,
+    "active": true,
+    "brand": false,
+    "color": "#570908",
+    "transparent": true,
+    "slots": [
+      {
+        "x": 76,
+        "y": 366,
+        "w": 1050,
+        "h": 514,
+        "angle": 0,
+        "radius": 0
+      },
+      {
+        "x": 76,
+        "y": 917,
+        "w": 1051,
+        "h": 604,
+        "angle": 0,
+        "radius": 0
+      }
+    ],
+    "preview": "/frames/previews/Double.webp"
+  },
+  {
+    "id": "00000000-0000-4000-8000-00000000000a",
+    "version": "45d65fc9-a787-4597-a22a-602095bcecc0",
+    "name": "Pascua de Navidad · Strip · 3",
+    "artwork": "/frames/Pascua-de-Navidad-Strip-3.png",
+    "layout": "2 × 6",
+    "width": 600,
+    "height": 1800,
+    "active": true,
+    "brand": false,
+    "color": "#570908",
+    "transparent": true,
+    "slots": [
+      {
+        "x": 38,
+        "y": 205,
+        "w": 525,
+        "h": 432,
+        "angle": 0,
+        "radius": 0
+      },
+      {
+        "x": 38,
+        "y": 661,
+        "w": 525,
+        "h": 391,
+        "angle": 0,
+        "radius": 0
+      },
+      {
+        "x": 38,
+        "y": 1075,
+        "w": 525,
+        "h": 570,
+        "angle": 0,
+        "radius": 0
+      }
+    ],
+    "preview": "/frames/previews/Strip-3.webp"
+  },
+  {
+    "id": "00000000-0000-4000-8000-00000000000b",
+    "version": "e54f2b29-9aef-4261-927e-9780a71e0f62",
+    "name": "Pascua de Navidad · Strip · 4",
+    "artwork": "/frames/Pascua-de-Navidad-Strip-4.png",
+    "layout": "2 × 6",
+    "width": 600,
+    "height": 1800,
+    "active": true,
+    "brand": false,
+    "color": "#570908",
+    "transparent": true,
+    "slots": [
+      {
+        "x": 36,
+        "y": 198,
+        "w": 528,
+        "h": 328,
+        "angle": 0,
+        "radius": 0
+      },
+      {
+        "x": 36,
+        "y": 549,
+        "w": 528,
+        "h": 323,
+        "angle": 0,
+        "radius": 0
+      },
+      {
+        "x": 36,
+        "y": 895,
+        "w": 528,
+        "h": 318,
+        "angle": 0,
+        "radius": 0
+      },
+      {
+        "x": 36,
+        "y": 1236,
+        "w": 528,
+        "h": 395,
+        "angle": 0,
+        "radius": 0
+      }
+    ],
+    "preview": "/frames/previews/Strip-4.webp"
+  },
+  {
+    "id": "00000000-0000-4000-8000-00000000000c",
+    "version": "221e8d96-d18f-4e97-b1a4-3ec9e36c19cd",
+    "name": "Pascua de Navidad · Grid 2 × 2",
+    "artwork": "/frames/Pascua-de-Navidad-Grid-2x2.png",
+    "layout": "4 × 6",
+    "width": 1200,
+    "height": 1800,
+    "active": true,
+    "brand": false,
+    "color": "#570908",
+    "transparent": true,
+    "slots": [
+      {
+        "x": 75,
+        "y": 380,
+        "w": 513,
+        "h": 482,
+        "angle": 0,
+        "radius": 0
+      },
+      {
+        "x": 614,
+        "y": 380,
+        "w": 513,
+        "h": 482,
+        "angle": 0,
+        "radius": 0
+      },
+      {
+        "x": 75,
+        "y": 886,
+        "w": 513,
+        "h": 635,
+        "angle": 0,
+        "radius": 0
+      },
+      {
+        "x": 614,
+        "y": 886,
+        "w": 514,
+        "h": 635,
+        "angle": 0,
+        "radius": 0
+      }
+    ],
+    "preview": "/frames/previews/Grid-2x2.webp"
+  },
+  {
+    "id": "00000000-0000-4000-8000-00000000000d",
+    "version": "d1d56d0d-1c6d-4737-89cb-518697773390",
+    "name": "Pascua de Navidad · Square",
+    "artwork": "/frames/Pascua-de-Navidad-Square.png",
+    "layout": "Square",
+    "width": 1800,
+    "height": 1800,
+    "active": true,
+    "brand": false,
+    "color": "#570908",
+    "transparent": true,
+    "slots": [
+      {
+        "x": 76,
+        "y": 336,
+        "w": 1649,
+        "h": 1125,
+        "angle": 0,
+        "radius": 0
+      }
+    ],
+    "preview": "/frames/previews/Square.webp"
+  }
+]

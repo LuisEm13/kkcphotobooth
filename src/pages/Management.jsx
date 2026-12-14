@@ -20,6 +20,8 @@ import {
   api,
   cloud,
   getFile,
+  progress,
+  blob,
   deletePhoto,
   refreshGallery,
   notify,
@@ -27,8 +29,9 @@ import {
   enqueue,
 } from '../lib/cloud'
 import { bytes, token } from '../lib/model'
-import { download } from '../lib/image'
+import { download, extension } from '../lib/image'
 import { GalleryPhoto, photoLink } from './Preview'
+import AdminGate from '../components/AdminGate'
 import SettingsPage from './Settings'
 import { Frames, Editor } from './Frames'
 import './manage.css'
@@ -40,6 +43,37 @@ const links = [
   ['/storage', 'Storage Management', HardDrive],
   ['/settings', 'Settings', Settings],
 ]
+function Activity({ jobs }) {
+  const [, redraw] = useState(0)
+  const { report } = useBooth()
+  useEffect(() => {
+    const update = () => redraw((n) => n + 1)
+    window.addEventListener('progress', update)
+    return () => window.removeEventListener('progress', update)
+  }, [])
+  const job = jobs.find((j) => progress.has(j.id)) || jobs.find((j) => j.error)
+  if (!job) return null
+  const percent = progress.get(job.id)
+  return (
+    <div className="row" role="status">
+      {percent == null ? (
+        <>
+          <span>
+            {job.action} · {job.error}
+          </span>
+          <button onClick={() => sync(true).catch(report)}>Retry sync</button>
+        </>
+      ) : (
+        <>
+          <span>
+            Syncing {job.action} · {percent}%
+          </span>
+          <progress value={percent} max={100} style={{ width: 150 }} />
+        </>
+      )}
+    </div>
+  )
+}
 export default function Management() {
   const { trusted, full, fullscreen, online, jobs } = useBooth(),
     { pathname } = useLocation()
@@ -53,6 +87,13 @@ export default function Management() {
             ? 'Exit fullscreen to manage the booth.'
             : 'Management is available on the trusted event station.'}
         </p>
+        {!full && import.meta.env.DEV && (
+          <p className="max-w-lg">
+            {cloud
+              ? 'This browser needs a Supabase station invite. For local settings only, stop the dev server and run npm run station.'
+              : 'Open the latest one-time Settings link from the npm run station terminal in this browser. If it was already used in another profile, restart the station for a new link.'}
+          </p>
+        )}
         {full && <button onClick={fullscreen}>Exit fullscreen</button>}
         <Link className="btn primary" to="/">
           Back to Photo Booth
@@ -60,45 +101,54 @@ export default function Management() {
       </main>
     )
   return (
-    <div className="manage">
-      <nav>
-        <Link className="wordmark" to="/">
-          <img width="66" src="/camera.svg" alt="" />
-          KKC Photo Booth
-        </Link>
-        {links.map(([path, name, Icon]) => (
-          <NavLink key={path} end={path === '/'} to={path}>
-            <Icon />
-            {name}
-          </NavLink>
-        ))}
-        <small>
-          {online ? '● Online' : '○ Offline'} ·{' '}
-          {cloud ? jobs.length + ' pending' : 'Local station'}
-        </small>
-      </nav>
-      <main key={pathname} className="stack">
-        <h2>
-          {links.find(([path]) => path === pathname)?.[1] || 'Frame Editor'}
-        </h2>
-        {pathname === '/settings' ? (
-          <SettingsPage />
-        ) : pathname === '/frames' ? (
-          <Frames />
-        ) : pathname.startsWith('/frames/editor/') ? (
-          <Editor />
-        ) : (
-          <Library page={pathname} />
-        )}
-      </main>
-    </div>
+    <AdminGate key={cloud && online ? 'online' : 'offline'}>
+      <div className="manage">
+        <nav>
+          <Link className="wordmark" to="/">
+            <img width="66" src="/camera.svg" alt="" />
+            KKC Photo Booth
+          </Link>
+          {links.map(([path, name, Icon]) => (
+            <NavLink key={path} end={path === '/'} to={path}>
+              <Icon />
+              {name}
+            </NavLink>
+          ))}
+          <button onClick={() => window.dispatchEvent(new Event('admin-lock'))}>
+            Lock management
+          </button>
+          <small>
+            {online ? '● Online' : '○ Offline'} ·{' '}
+            {cloud ? jobs.length + ' pending' : 'Local station'}
+          </small>
+        </nav>
+        <main key={pathname} className="stack">
+          <h2>
+            {links.find(([path]) => path === pathname)?.[1] || 'Frame Editor'}
+          </h2>
+          <Activity jobs={jobs} />
+          {pathname === '/settings' ? (
+            <SettingsPage />
+          ) : pathname === '/frames' ? (
+            <Frames />
+          ) : pathname.startsWith('/frames/editor/') ? (
+            <Editor />
+          ) : (
+            <Library page={pathname} />
+          )}
+        </main>
+      </div>
+    </AdminGate>
   )
 }
 function metrics(photos, frames, s) {
   const uploaded = photos.filter((p) => p.status === 'Uploaded'),
     pending = photos.filter((p) => p.status === 'Pending Sync'),
     failed = photos.filter((p) => p.status === 'Upload Failed')
-  const photoBytes = uploaded.reduce((n, p) => n + p.size + p.thumbSize, 0),
+  const photoBytes = uploaded.reduce(
+      (n, p) => n + p.size + p.thumbSize + (p.captureBytes || 0),
+      0,
+    ),
     frameBytes = cloud
       ? frames.reduce(
           (n, f) => n + (f.file?.size || 0) + (f.thumbnail?.size || 0),
@@ -114,7 +164,8 @@ function metrics(photos, frames, s) {
     total,
     capacity,
     summary: {
-      'Total Photo Sessions': photos.length,
+      'Total Photo Sessions': new Set(photos.map((p) => p.session || p.id))
+        .size,
       'Total Photos': photos.reduce((n, p) => n + p.count, 0),
       'Available Frames': frames.filter((f) => f.active).length,
       'Successful Uploads': uploaded.length,
@@ -197,7 +248,26 @@ function Library({ page }) {
         let i = 0
         for (const p of items) {
           work('Exporting ' + ++i + ' / ' + items.length)
-          zip.file('KKC-' + p.id + '.jpg', await getFile(p))
+          const image = await getFile(p)
+          zip.file(
+            (p.original ? 'originals/' : '') +
+              'KKC-' +
+              (p.session || p.id) +
+              (p.original ? '-' + (p.index + 1) : '') +
+              extension(image),
+            image,
+          )
+          if (p.captureCount) {
+            const local = await get('captures:' + p.id, 'files')
+            for (let index = 0; index < p.captureCount; index++) {
+              const capture =
+                local?.[index] ||
+                (await blob(
+                  (await api('file', { id: p.id, capture: index })).url,
+                ))
+              zip.file('captures/' + p.id + '/' + (index + 1) + '.jpg', capture)
+            }
+          }
         }
         download(
           await zip.generateAsync({
@@ -217,7 +287,9 @@ function Library({ page }) {
   }
   async function upload() {
     try {
-      const local = photos.filter((p) => p.status === 'Local only')
+      const local = photos.filter(
+        (p) => p.status === 'Local only' && (!p.original || s.uploadRaw),
+      )
       if (
         local.length &&
         confirm('Upload ' + local.length + ' local-only photos to Supabase?')
@@ -519,25 +591,27 @@ function Gallery({ photos, bulk, busy, exportAll, gallery, refresh }) {
                     title="Download photo"
                     onClick={() =>
                       getFile(p)
-                        .then((file) => download(file, p.id + '.jpg'))
+                        .then((file) => download(file, p.id + extension(file)))
                         .catch(report)
                     }
                   >
                     <Download />
                   </button>
-                  {p.status === 'Uploaded' && (
-                    <>
-                      {p.token && Date.parse(p.expires) > Date.now() && (
-                        <button
-                          title="Copy link"
-                          onClick={() => share(p, false)}
-                        >
-                          <Link2 />
-                        </button>
-                      )}
-                      <button onClick={() => share(p, true)}>Renew QR</button>
-                    </>
-                  )}
+                  {p.status === 'Uploaded' &&
+                    p.shareable !== false &&
+                    (p.original ? s.downloadRaw : s.downloadFramed) && (
+                      <>
+                        {p.token && Date.parse(p.expires) > Date.now() && (
+                          <button
+                            title="Copy link"
+                            onClick={() => share(p, false)}
+                          >
+                            <Link2 />
+                          </button>
+                        )}
+                        <button onClick={() => share(p, true)}>Renew QR</button>
+                      </>
+                    )}
                   <button
                     title="Delete photo"
                     disabled={!!busy}

@@ -13,6 +13,7 @@ export default defineConfig({
     launchOptions: {
       executablePath: existsSync(edge) ? edge : undefined,
       args: [
+        '--host-resolver-rules=MAP *.supabase.co ~NOTFOUND',
         '--use-fake-device-for-media-stream',
         '--use-fake-ui-for-media-stream',
       ],

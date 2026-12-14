@@ -336,6 +336,46 @@ h1 {
   gap: 3vw;
   align-items: center;
 }
+.raw-icon {
+  width: min(100%, 150cqh);
+  height: 100%;
+  border-radius: 12px;
+  background: linear-gradient(140deg, #dceee5, #91b7a9);
+  display: grid;
+  place-items: center;
+  color: #164c3b;
+}
+.raw-icon svg {
+  width: 28%;
+  height: auto;
+  stroke-width: 1.5;
+}
+.admin-access {
+  width: min(100%, 400px);
+  color: var(--ink);
+  text-align: left;
+}
+.frame-groups {
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+}
+.frame-groups section + section {
+  margin-top: 2rem;
+}
+.frame-groups h3 {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  margin-bottom: 1rem;
+  color: var(--gold);
+}
+.frame-groups h3::after {
+  content: '';
+  height: 1px;
+  flex: 1;
+  background: #fff6dd38;
+}
 .choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
@@ -354,6 +394,33 @@ h1 {
 }
 .tile strong {
   text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.tile-info {
+  display: grid;
+  gap: 0.4rem;
+}
+.raw-tile {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  gap: 1rem;
+  text-align: left;
+  justify-content: flex-start;
+  padding: 1rem 2rem 1rem 1rem;
+}
+.raw-tile .example {
+  flex: 0 0 84px;
+  height: 60px;
+}
+.raw-tile strong {
+  font-size: 1.12rem;
+}
+.raw-tile .tick {
+  top: calc(50% - 10px);
+  right: 14px;
+}
+.choices:has(.tile:only-child:not(.raw-tile)) {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 175px), 1fr));
 }
 .tile:hover,
 .filterbar button:hover {
@@ -407,6 +474,11 @@ h1 {
   bottom: 5cqw;
   text-align: center;
   font: 600 6cqw Georgia;
+}
+.choose aside {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  align-self: start;
 }
 .guest aside {
   position: sticky;
@@ -697,6 +769,9 @@ input {
     grid-template-columns: 1fr auto;
     border-radius: 16px;
     gap: 10px;
+  }
+  .selection-detail {
+    display: none;
   }
   .largeExample {
     height: 90px;

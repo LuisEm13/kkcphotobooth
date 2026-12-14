@@ -12,6 +12,8 @@
     "integration": "playwright test",
     "station": "node scripts/station.js",
     "invite": "node scripts/invite.js",
+    "setup-sql": "node scripts/setup-sql.js",
+    "test-edge": "deno test --node-modules-dir=none --allow-env tests/edge.test.ts",
     "check-edge": "deno check --node-modules-dir=none supabase/functions/booth/index.ts"
   },
   "dependencies": {

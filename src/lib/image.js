@@ -55,7 +55,18 @@ export async function check(file, png = false) {
     )
   return image
 }
+export async function frameBlob(file) {
+  if (typeof file !== 'string') return file
+  if (!/^\/frames\/[a-zA-Z0-9-]+\.png$/.test(file))
+    throw Error('Invalid frame artwork.')
+  const response = await fetch(file)
+  const image = await response.blob()
+  if (!response.ok || image.type !== 'image/png')
+    throw Error('Frame artwork unavailable. Reconnect and try again.')
+  return image
+}
 export async function inspect(file) {
+  file = await frameBlob(file)
   const img = await check(file, true),
     width = img.naturalWidth,
     height = img.naturalHeight,
@@ -109,6 +120,7 @@ export function paint(
   live,
   active = -1,
   mirror = false,
+  mirrors = [],
 ) {
   const ctx = c.getContext('2d')
   ctx.save()
@@ -121,7 +133,7 @@ export function paint(
       i === active ? live : photos[i],
       s,
       filter,
-      mirror && i === active,
+      i === active ? mirror : mirrors[i],
     ),
   )
   if (overlay) ctx.drawImage(overlay, 0, 0, f.width, f.height)
@@ -147,13 +159,19 @@ export function paint(
   }
   ctx.restore()
 }
-export async function compose(f, shots, filter, event) {
+export async function compose(f, shots, filter, event, mirrors) {
+  if (f.raw) {
+    const photo = await decode(shots[0])
+    const original = canvas(photo.naturalWidth, photo.naturalHeight)
+    original.getContext('2d').drawImage(photo, 0, 0)
+    return original
+  }
   const [photos, overlay] = await Promise.all([
     Promise.all(shots.slice(0, f.slots.length).map(decode)),
     decode(f.file),
   ])
   const c = canvas(f.width, f.height)
-  paint(c, f, photos, overlay, filter, event)
+  paint(c, f, photos, overlay, filter, event, null, -1, false, mirrors)
   return c
 }
 export async function thumb(img, png = false) {
@@ -169,6 +187,12 @@ export async function optimize(c, quality) {
     blob = await encode(c, 'image/jpeg', quality)
   }
   return blob
+}
+export const extension = (file) => (file.type === 'image/png' ? '.png' : '.jpg')
+export async function originalFile(file, format) {
+  if (file.type === (format === 'PNG' ? 'image/png' : 'image/jpeg')) return file
+  const c = await compose({ raw: true }, [file])
+  return encode(c, format === 'PNG' ? 'image/png' : 'image/jpeg', 0.98)
 }
 export function download(file, name) {
   const a = document.createElement('a')

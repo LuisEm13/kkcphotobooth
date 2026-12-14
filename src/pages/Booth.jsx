@@ -4,7 +4,14 @@ import { ArrowRight, Camera, Check, FlipHorizontal } from 'lucide-react'
 import { useBooth } from '../context'
 import { Head, Mini } from '../components/UI'
 import { useCamera, CameraControls, capture } from '../components/Camera'
-import { filters, missing, slot } from '../lib/model'
+import {
+  filters,
+  missing,
+  slot,
+  frameGroups,
+  frameDetails,
+  preferredFrame,
+} from '../lib/model'
 import { decode, paint, drawPhoto } from '../lib/image'
 import { tone, shutter, unlock, music } from '../lib/audio'
 import { remove } from '../lib/store'
@@ -13,16 +20,21 @@ export function Booth() {
     nav = useNavigate()
   if (!d) return <Navigate to="/" replace />
   if (d.stage === 'preview') return <Navigate to="/preview" replace />
-  const f = d.frame
+  // Keep captured sessions intact, but resolve a stale selection before shooting.
+  const f =
+    d.stage === 'frame' || !d.shots.some(Boolean)
+      ? preferredFrame({ frame: d.frame.id, layout: d.frame.layout }, enabled)
+      : d.frame
   function go(stage, extra = {}) {
-    change({ ...d, stage, ...extra })
+    change({ ...d, frame: f, stage, ...extra })
     if (stage === 'preview') nav('/preview', { replace: true })
   }
   function back() {
     if (d.editing)
       return go('preview', { ...d.editing, editing: null, retake: null })
-    if (d.stage === 'camera' && s.allowFilters) return go('filter')
-    if (d.stage !== 'frame' && !s.lock && s.change) return go('frame')
+    if (d.stage === 'camera' && !f.raw && s.allowFilters) return go('filter')
+    if (d.stage !== 'frame' && enabled.length > 1 && s.change)
+      return go('frame')
     if (
       d.shots.some(Boolean) &&
       !confirm('End this session and discard the unfinished shots?')
@@ -34,29 +46,49 @@ export function Booth() {
   }
   const next = () =>
     go(missing(f, d.shots).length ? 'camera' : 'preview', { editing: null })
-  if (d.stage === 'frame')
+  if (d.stage === 'frame' && enabled.length > 1 && s.change)
     return (
       <main className="guest">
         <Head back={back} />
-        <h2>Choose your frame</h2>
+        <h2>Choose your photo</h2>
         <div className="choose">
-          <div className="choices">
-            {enabled.map((frame) => (
-              <button
-                key={frame.id}
-                className={'tile ' + (f.id === frame.id ? 'chosen' : '')}
-                onClick={() => go('frame', { frame })}
-              >
-                <div className="example">
-                  <Mini frame={frame} />
+          <div className="frame-groups">
+            {frameGroups(enabled).map(([title, frames]) => (
+              <section key={title} aria-label={title}>
+                {!frames[0]?.raw && <h3>{title}</h3>}
+                <div className="choices">
+                  {frames.map((frame) => (
+                    <button
+                      key={frame.id}
+                      aria-pressed={f.id === frame.id}
+                      className={
+                        'tile ' +
+                        (frame.raw ? 'raw-tile ' : '') +
+                        (f.id === frame.id ? 'chosen' : '')
+                      }
+                      onClick={() =>
+                        go('frame', {
+                          frame,
+                          filter: frame.raw
+                            ? 'Original'
+                            : d.frame.raw
+                              ? s.filter
+                              : d.filter,
+                        })
+                      }
+                    >
+                      <div className="example">
+                        <Mini frame={frame} />
+                      </div>
+                      <div className="tile-info">
+                        <strong>{frame.name}</strong>
+                        <small>{frameDetails(frame)}</small>
+                      </div>
+                      {f.id === frame.id && <Check className="tick" />}
+                    </button>
+                  ))}
                 </div>
-                <strong>{frame.name}</strong>
-                <small>
-                  {frame.slots.length} photo
-                  {frame.slots.length === 1 ? '' : 's'} · {frame.layout}
-                </small>
-                {f.id === frame.id && <Check className="tick" />}
-              </button>
+              </section>
             ))}
           </div>
           <aside className="stack items-center">
@@ -64,10 +96,18 @@ export function Booth() {
               <Mini frame={f} />
             </div>
             <h3>{f.name}</h3>
+            <small className="selection-detail">
+              {frameDetails(f)}{' '}
+              {!f.raw && (
+                <>
+                  · {f.width} × {f.height}
+                </>
+              )}
+            </small>
             <button
               className="primary"
               onClick={() =>
-                s.allowFilters && !d.editing ? go('filter') : next()
+                !f.raw && s.allowFilters && !d.editing ? go('filter') : next()
               }
             >
               Continue <ArrowRight />
@@ -76,20 +116,20 @@ export function Booth() {
         </div>
       </main>
     )
-  return <Studio back={back} next={next} go={go} />
+  return <Studio back={back} next={next} go={go} frame={f} />
 }
-function Studio({ back, next, go }) {
-  const { s, draft: d, change, report } = useBooth(),
+function Studio({ back, next, go, frame: f }) {
+  const { s, draft, change, report } = useBooth(),
     cam = useCamera(s.device, s.resolution),
-    f = d.frame
-  const choosing = d.stage === 'filter',
+    d = { ...draft, frame: f }
+  const choosing = !f.raw && d.stage === 'filter',
     indices = d.retake != null ? [d.retake] : missing(f, d.shots),
     nextIndex = indices[0] ?? 0
   const [busy, setBusy] = useState(false),
     [count, setCount] = useState(0),
     [hold, setHold] = useState(null),
     [flash, setFlash] = useState(false),
-    [mirror, setMirror] = useState(s.mirror)
+    [mirror, setMirror] = useState(!f.raw && s.mirror)
   const main = useRef(),
     mini = useRef(),
     run = useRef(0),
@@ -99,23 +139,39 @@ function Studio({ back, next, go }) {
   const active = hold?.index ?? nextIndex,
     multi = f.slots.length > 1,
     p = f.slots[active],
-    ratio = multi ? p.w / p.h : f.width / f.height
+    ratio = f.raw
+      ? cam.video.current?.videoWidth / cam.video.current?.videoHeight || 4 / 3
+      : multi
+        ? p.w / p.h
+        : f.width / f.height
   useEffect(() => {
     let stop = false,
       raf,
       last = 0
     async function setup() {
       const overlay = await decode(f.file),
-        photos = await Promise.all(d.shots.map(decode)),
+        photos = f.raw ? [] : await Promise.all(d.shots.map(decode)),
         still = await decode(hold?.shot)
       function render(time) {
-        if (stop) return
+        if (stop || !main.current) return
         raf = requestAnimationFrame(render)
         if (time - last < 33) return
         last = time
         const v = still || video.current
         if (!v || (!still && v.readyState < 2)) return
-        const flip = !still && mirror
+        const flip = mirror
+        if (f.raw) {
+          const c = main.current
+          const ctx = c.getContext('2d')
+          ctx.save()
+          if (flip) {
+            ctx.translate(c.width, 0)
+            ctx.scale(-1, 1)
+          }
+          ctx.drawImage(v, 0, 0, c.width, c.height)
+          ctx.restore()
+          return
+        }
         if (multi) {
           const c = main.current
           drawPhoto(
@@ -136,6 +192,7 @@ function Studio({ back, next, go }) {
               v,
               active,
               flip,
+              d.mirrors,
             )
         } else
           paint(
@@ -148,6 +205,7 @@ function Studio({ back, next, go }) {
             v,
             active,
             flip,
+            d.mirrors,
           )
         if (choosing)
           for (const [filter, c] of Object.entries(samples.current))
@@ -170,6 +228,7 @@ function Studio({ back, next, go }) {
   }, [
     f,
     d.shots,
+    d.mirrors,
     d.filter,
     active,
     mirror,
@@ -206,7 +265,8 @@ function Studio({ back, next, go }) {
     locked.current = true
     setBusy(true)
     const id = ++run.current,
-      shots = d.shots.slice()
+      shots = d.shots.slice(),
+      mirrors = [...(d.mirrors || [])]
     const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(ms, 0)))
     try {
       for (const i of indices) {
@@ -221,11 +281,22 @@ function Studio({ back, next, go }) {
         setCount(0)
         if (s.shutter) shutter(s.volume)
         if (s.flash) setFlash(true)
-        const shot = await capture(video.current, mirror)
+        const shot = await capture(video.current)
         if (run.current !== id) return
         shots[i] = shot
+        mirrors[i] = !f.raw && mirror
+        await change(
+          {
+            ...d,
+            shots: [...shots],
+            mirrors: [...mirrors],
+            retake: null,
+            editing: null,
+          },
+          { requireStorage: true },
+        )
+        if (run.current !== id) return
         setHold({ shot, index: i })
-        await change({ ...d, shots: [...shots], retake: null, editing: null })
         await wait(130)
         if (run.current !== id) return
         setFlash(false)
@@ -235,7 +306,7 @@ function Studio({ back, next, go }) {
         if (run.current !== id) return
         setHold(null)
       }
-      go('preview', { shots, retake: null, editing: null })
+      go('preview', { shots, mirrors, retake: null, editing: null })
     } catch (e) {
       report(e)
     } finally {
@@ -340,7 +411,8 @@ function Studio({ back, next, go }) {
           disabled={busy}
           onClick={() => setMirror(!mirror)}
         >
-          <FlipHorizontal /> Mirror {mirror ? 'on' : 'off'}
+          <FlipHorizontal /> {f.raw ? 'Mirror preview' : 'Mirror'}{' '}
+          {mirror ? 'on' : 'off'}
         </button>
         {choosing ? (
           <button className="primary" onClick={next}>

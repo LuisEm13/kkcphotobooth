@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Navigate, useNavigate, useParams, useLocation } from 'react-router-dom'
 import {
   Download,
   Printer,
@@ -13,7 +13,16 @@ import { Head, Field, useURL } from '../components/UI'
 import Print from '../components/Print'
 import { useBooth } from '../context'
 import { filters, token } from '../lib/model'
-import { compose, download, encode, optimize, thumb } from '../lib/image'
+import {
+  compose,
+  decode,
+  download,
+  encode,
+  optimize,
+  thumb,
+  originalFile,
+  extension,
+} from '../lib/image'
 import { atomic, get, remove } from '../lib/store'
 import {
   api,
@@ -25,7 +34,7 @@ import {
   progress,
   getFile,
 } from '../lib/cloud'
-export const photoLink = (token) => location.origin + '/download/' + token
+export const photoLink = (token) => location.origin + '/download/share#' + token
 export function Share({ p }) {
   const { online, report } = useBooth()
   const [, redraw] = useState(0)
@@ -47,10 +56,23 @@ export function Share({ p }) {
         </small>
       </div>
     )
-  if (progress.has(p.id)) return <p>Uploading · {progress.get(p.id)}%</p>
+  if (progress.has(p.id))
+    return (
+      <div role="status">
+        Uploading · {progress.get(p.id)}%
+        <progress
+          className="block mx-auto"
+          max="100"
+          value={progress.get(p.id)}
+        />
+      </div>
+    )
   return (
     <div>
-      {p.error || p.status}
+      {p.error ||
+        (p.status === 'Uploaded'
+          ? 'Link unavailable. Ask the organizer to renew it.'
+          : p.status)}
       {p.status !== 'Uploaded' && (
         <button onClick={() => sync(true).catch(report)}>Retry upload</button>
       )}
@@ -66,12 +88,13 @@ export function Preview() {
   )
 }
 function Review() {
-  const { draft: d, change, s, report, trusted, tell } = useBooth(),
+  const { draft: d, change, s, report, trusted, tell, enabled } = useBooth(),
     nav = useNavigate(),
     f = d.frame
   const [result, setResult] = useState(),
     [file, setFile] = useState(),
     [p, setP] = useState(),
+    [originals, setOriginals] = useState([]),
     [busy, setBusy] = useState(false),
     [printing, setPrint] = useState(false),
     [format, setFormat] = useState('JPEG'),
@@ -79,14 +102,20 @@ function Review() {
     [retry, setRetry] = useState(0)
   const url = useURL(file),
     guard = useRef(false)
+  const canDownload = f.raw ? s.downloadRaw : s.downloadFramed
+  const canShare =
+    trusted &&
+    cloud &&
+    canDownload &&
+    (f.raw ? s.uploadRaw : s.saveFramed && s.upload)
   useEffect(() => {
     let cancelled = false
     setFile(null)
     setResult(null)
     setError('')
     async function prepare() {
-      const c = await compose(f, d.shots, d.filter, s.event)
-      const blob = await optimize(c, s.quality)
+      const c = await compose(f, d.shots, d.filter, s.event, d.mirrors)
+      const blob = f.raw ? d.shots[0] : await optimize(c, s.quality)
       if (!cancelled) {
         setResult(c)
         setFile(blob)
@@ -96,46 +125,72 @@ function Review() {
     return () => {
       cancelled = true
     }
-  }, [f, d.shots, d.filter, s.event, s.quality, retry])
+  }, [f, d.shots, d.mirrors, d.filter, s.event, s.quality, retry])
   useEffect(() => {
-    const update = () => get(d.id, 'photos').then(setP).catch(report)
+    const update = () => {
+      get(d.id, 'photos').then(setP).catch(report)
+      Promise.all((d.originalIds || []).map((id) => get(id, 'photos')))
+        .then(setOriginals)
+        .catch(report)
+    }
     update()
     window.addEventListener('booth-data', update)
     return () => window.removeEventListener('booth-data', update)
-  }, [d.id, report])
+  }, [d.id, d.originalIds, report])
   async function finish(action) {
     if (guard.current || !file) return
     guard.current = true
     setBusy(true)
     try {
       if (!d.saved) {
-        const upload = cloud && trusted && s.upload
-        const thumbnail = await thumb(result)
-        const photo = {
-          id: d.id,
-          name: f.name,
-          frameId: f.id,
-          count: f.slots.length,
-          created: d.created,
-          size: file.size,
-          width: f.width,
-          height: f.height,
-          thumb: thumbnail,
-          thumbSize: thumbnail.size,
-          status: upload ? 'Pending Sync' : 'Local only',
-          token: token(),
-          days: s.days,
+        const entries = []
+        const originalIds = []
+        const savePhoto = async (id, image, source, original, index) => {
+          const upload = cloud && (original ? s.uploadRaw : s.upload)
+          const thumbnail = await thumb(source)
+          const photo = {
+            id,
+            original,
+            session: d.id,
+            index,
+            name:
+              original && !f.raw
+                ? 'Original ' + (index + 1) + ' · ' + f.name.slice(0, 100)
+                : f.name,
+            frameId: f.id,
+            count: original ? 1 : f.slots.length,
+            created: d.created,
+            size: image.size,
+            width: source.naturalWidth || source.width,
+            height: source.naturalHeight || source.height,
+            thumb: thumbnail,
+            thumbSize: thumbnail.size,
+            status: upload ? 'Pending Sync' : 'Local only',
+            token: token(),
+            days: s.days,
+            keepOriginal: original && s.saveRaw,
+            shareable: original ? s.downloadRaw : s.downloadFramed,
+          }
+          entries.push(['files', id, image], ['photos', id, photo])
+          if (upload) entries.push(enqueue('upload', id))
         }
-        await atomic([
-          ['files', d.id, file],
-          ['photos', d.id, photo],
-          ['drafts', d.id, { ...d, saved: true }],
-          ...(upload ? [enqueue('upload', d.id)] : []),
-        ])
-        setP(photo)
-        await change({ ...d, saved: true })
+        if (trusted && !f.raw && s.saveFramed)
+          await savePhoto(d.id, file, result, false)
+        if (trusted && (s.saveRaw || (cloud && s.uploadRaw))) {
+          for (const [index, shot] of d.shots
+            .slice(0, f.slots.length)
+            .entries()) {
+            const id = f.raw ? d.id : crypto.randomUUID()
+            const source = f.raw ? result : await decode(shot)
+            await savePhoto(id, shot, source, true, index)
+            if (!f.raw) originalIds.push(id)
+          }
+        }
+        const saved = { ...d, saved: true, originalIds }
+        await atomic([...entries, ['drafts', d.id, saved]])
+        change(saved, { alreadySaved: true })
         notify()
-        if (upload) sync().catch(report)
+        sync().catch(report)
       }
       if (action === 'new') {
         await remove(d.id, 'drafts')
@@ -155,11 +210,21 @@ function Review() {
     change({ ...d, stage, editing, retake, shots: all ? [] : d.shots })
     nav('/photobooth', { replace: true })
   }
-  async function saveFile() {
+  async function saveFile(index) {
     try {
+      const shot = index != null ? d.shots[index] : f.raw ? file : null
+      if (shot ? !s.downloadRaw : !s.downloadFramed) return
+      const output = shot
+        ? await originalFile(shot, format)
+        : format === 'PNG'
+          ? await encode(result, 'image/png')
+          : file
       download(
-        format === 'PNG' ? await encode(result, 'image/png') : file,
-        'KKC-' + d.id + (format === 'PNG' ? '.png' : '.jpg'),
+        output,
+        'KKC-' +
+          d.id +
+          (index == null ? '' : '-original-' + (index + 1)) +
+          extension(output),
       )
       await finish()
     } catch (e) {
@@ -212,7 +277,7 @@ function Review() {
         <aside className="stack">
           {!d.saved ? (
             <>
-              {s.allowFilters && (
+              {!f.raw && s.allowFilters && (
                 <Field
                   label="Change Filter"
                   value={d.filter}
@@ -225,7 +290,7 @@ function Review() {
                 />
               )}
               <div className="row">
-                {s.change && !s.lock && (
+                {s.change && enabled.length > 1 && (
                   <button onClick={() => edit('frame')}>Change Frame</button>
                 )}
                 <button onClick={() => edit('camera', null, true)}>
@@ -247,36 +312,64 @@ function Review() {
                 className="primary"
                 onClick={() => finish()}
               >
-                {trusted && cloud && s.upload ? (
+                {busy ? (
+                  'Preparing…'
+                ) : canShare ? (
                   <>
                     <QrCode /> Finish &amp; get QR code
                   </>
                 ) : (
                   <>
-                    <Check /> Finish &amp; save
+                    <Check /> Finish
                   </>
                 )}
               </button>
-              <small>
-                Finishing, downloading or printing saves this version.
-              </small>
+              <small>Finish, download or print to complete this session.</small>
             </>
           ) : (
-            <Share p={p} />
+            <>
+              {canDownload && p && <Share p={p} />}
+              {s.downloadRaw &&
+                s.uploadRaw &&
+                originals.map(
+                  (photo, i) =>
+                    photo && (
+                      <details key={photo.id}>
+                        <summary>Original {i + 1} QR</summary>
+                        <Share p={photo} />
+                      </details>
+                    ),
+                )}
+            </>
           )}
-          <div className="row justify-center">
-            <select
-              aria-label="Download format"
-              value={format}
-              onChange={(e) => setFormat(e.target.value)}
-            >
-              <option>JPEG</option>
-              <option>PNG</option>
-            </select>
-            <button disabled={busy || !file} onClick={saveFile}>
-              <Download /> Download Photo
-            </button>
-          </div>
+          {(canDownload || (!f.raw && s.downloadRaw)) && (
+            <div className="row justify-center">
+              <select
+                aria-label="Download format"
+                value={format}
+                onChange={(e) => setFormat(e.target.value)}
+              >
+                <option>JPEG</option>
+                <option>PNG</option>
+              </select>
+              {canDownload && (
+                <button disabled={busy || !file} onClick={() => saveFile()}>
+                  <Download /> Download Photo
+                </button>
+              )}
+              {!f.raw &&
+                s.downloadRaw &&
+                f.slots.map((_, i) => (
+                  <button
+                    key={i}
+                    disabled={busy || !file}
+                    onClick={() => saveFile(i)}
+                  >
+                    Download Original {i + 1}
+                  </button>
+                ))}
+            </div>
+          )}
           {s.printing && (
             <button
               disabled={!file || busy}
@@ -295,7 +388,7 @@ function Review() {
           >
             <House /> Start New Session
           </button>
-          {!trusted && (
+          {!trusted && canDownload && (
             <small>
               Download a copy before leaving this device. Cloud sharing is
               available at the event station.
@@ -306,8 +399,8 @@ function Review() {
       {printing && (
         <Print
           file={file}
-          width={f.width}
-          height={f.height}
+          width={result.width}
+          height={result.height}
           close={() => {
             setPrint(false)
             tell('Print preview closed.')
@@ -318,7 +411,9 @@ function Review() {
   )
 }
 export function GuestDownload() {
-  const { token } = useParams(),
+  const { token: path } = useParams(),
+    { hash } = useLocation(),
+    token = path === 'share' ? hash.slice(1) : path,
     [file, set] = useState(),
     [error, fail] = useState(''),
     url = useURL(file)
@@ -352,7 +447,7 @@ export function GuestDownload() {
           <img className="final" src={url} alt="Your photo" />
           <button
             className="primary"
-            onClick={() => download(file, 'KKC-Christmas.jpg')}
+            onClick={() => download(file, 'KKC-Christmas' + extension(file))}
           >
             <Download /> Download Photo
           </button>
@@ -384,7 +479,7 @@ export function GalleryPhoto({ photo, close }) {
         <div className="row">
           <button
             disabled={!file}
-            onClick={() => download(file, 'KKC-' + photo.id + '.jpg')}
+            onClick={() => download(file, 'KKC-' + photo.id + extension(file))}
           >
             Download Photo
           </button>
@@ -394,7 +489,11 @@ export function GalleryPhoto({ photo, close }) {
             </button>
           )}
         </div>
-        {photo.token && <Share p={photo} />}
+        {photo.token &&
+          photo.shareable !== false &&
+          (photo.original ? s.downloadRaw : s.downloadFramed) && (
+            <Share p={photo} />
+          )}
       </div>
       {printing && (
         <Print

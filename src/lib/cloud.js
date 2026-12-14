@@ -1,8 +1,14 @@
 import { get, put, remove, atomic, list, credential, protect } from './store'
-import { defaults, presets } from './model'
-const url = import.meta.env.VITE_SUPABASE_URL,
-  apiKey = import.meta.env.VITE_SUPABASE_ANON_KEY
+import { defaults, isDefaultLayout } from './model'
+import { isBundled, migrateLocalFrame } from './frames'
+import { check, frameBlob } from './image'
+const url = import.meta.env.VITE_SUPABASE_URL?.trim().replace(/\/$/, ''),
+  apiKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()
 export const cloud = Boolean(url && apiKey)
+let adminToken = ''
+export const setAdminToken = (value) => {
+  adminToken = value
+}
 export const notify = () => window.dispatchEvent(new Event('booth-data'))
 export async function api(action, data = {}, files = {}, progress) {
   if (!cloud) throw Error('Cloud storage is not configured on this station.')
@@ -19,6 +25,12 @@ export async function api(action, data = {}, files = {}, progress) {
     req.open('POST', url + '/functions/v1/booth')
     req.setRequestHeader('apikey', apiKey)
     if (secret) req.setRequestHeader('x-device', secret)
+    if (
+      secret &&
+      adminToken &&
+      !['upload', 'config', 'verify'].includes(action)
+    )
+      req.setRequestHeader('x-admin', adminToken)
     req.timeout = 60000
     req.responseType = 'json'
     if (progress)
@@ -27,6 +39,13 @@ export async function api(action, data = {}, files = {}, progress) {
     req.onload = () => {
       if (req.status >= 200 && req.status < 300 && req.response)
         return resolve(req.response)
+      if (
+        req.status === 403 &&
+        req.response?.error === 'Unlock management again.'
+      ) {
+        adminToken = ''
+        window.dispatchEvent(new Event('admin-lock'))
+      }
       if (req.status === 401 && secret) {
         remove('device')
         window.dispatchEvent(new Event('revoked'))
@@ -64,14 +83,29 @@ export async function blob(url) {
   if (!res.ok) throw Error('Image unavailable. Refresh and try again.')
   return res.blob()
 }
-export async function loadConfig(trusted) {
-  const local = (await get('config')) || { settings: defaults, frames: presets }
+export async function loadConfig(trusted, report) {
+  const local = (await get('config')) || { settings: defaults, frames: [] }
   if (!cloud || !navigator.onLine) return local
   if ((await list('queue')).length) {
     if (trusted) await api('verify')
     return local
   }
-  const result = await api(trusted ? 'config' : 'public')
+  const action = trusted ? 'config' : 'public'
+  const versions = Object.fromEntries(
+    local.frames
+      .filter(
+        (f) => f.file instanceof Blob && f.version && !isDefaultLayout(f.id),
+      )
+      .slice(0, 500)
+      .map((f) => [f.id, f.version]),
+  )
+  const result = await api(action, { versions })
+  let after = result.next
+  while (after) {
+    const page = await api(action, { versions, after })
+    result.frames.push(...page.frames)
+    after = page.next
+  }
   const settings = { ...defaults, ...result.settings }
   for (const key of ['logo', 'background']) {
     if (result[key])
@@ -80,18 +114,34 @@ export async function loadConfig(trusted) {
           local.settings[key]) ||
         (await blob(result[key]))
   }
-  const map = new Map(presets.map((f) => [f.id, f]))
+  const previous = new Map(local.frames.map((f) => [f.id, f]))
+  const frames = []
   for (const f of result.frames) {
-    const old = local.frames.find((x) => x.id === f.id)
-    if (f.url)
-      f.file = (old?.version === f.version && old?.file) || (await blob(f.url))
+    if (isDefaultLayout(f.id)) continue
+    const old = previous.get(f.id)
+    try {
+      if (f.cached) {
+        if (!old?.file || old.version !== f.version)
+          throw Error('Missing cached artwork.')
+        f.file = old.file
+      } else if (f.url) {
+        f.file = await blob(f.url)
+        await check(f.file, true)
+      }
+      if (f.unavailable) throw Error('Missing frame artwork.')
+    } catch {
+      report(
+        Error('Could not load ' + f.name + '. Other layouts are available.'),
+      )
+      if (old?.file && old.version === f.version) f.file = old.file
+      else continue
+    }
     if (old?.thumbnail && f.version === old.version) f.thumbnail = old.thumbnail
+    delete f.cached
     delete f.url
-    map.set(f.id, f)
+    frames.push(f)
   }
-  const config = { settings, frames: [...map.values()] }
-  if (!(await list('queue')).length) await put('config', config)
-  return config
+  return { settings, frames }
 }
 export async function refreshGallery() {
   const local = new Map((await list('photos')).map((p) => [p.id, p]))
@@ -131,6 +181,10 @@ async function processJob(job, settings) {
   if (action === 'upload') {
     const p = await get(id, 'photos')
     if (!p || p.status === 'Uploaded') return
+    if (p.original && !settings.uploadRaw)
+      throw Error(
+        'Raw uploads are disabled. The original remains on this station.',
+      )
     const assets = (settings.logo?.size || 0) + (settings.background?.size || 0)
     const frames = (await get('config'))?.frames || []
     const artwork = frames.reduce(
@@ -139,11 +193,16 @@ async function processJob(job, settings) {
     )
     if (
       (await list('photos')).reduce(
-        (n, x) => n + (x.status === 'Uploaded' ? x.size + x.thumbSize : 0),
+        (n, x) =>
+          n +
+          (x.status === 'Uploaded'
+            ? x.size + x.thumbSize + (x.captureBytes || 0)
+            : 0),
         0,
       ) +
         p.size +
         p.thumbSize +
+        (p.captureBytes || 0) +
         assets +
         artwork >
       settings.limit * 1e6
@@ -152,12 +211,24 @@ async function processJob(job, settings) {
         'Configured storage limit reached. Export photos and free space.',
       )
     const { thumb, ...data } = p
+    const photo = await get(id, 'files')
+    const captures = (await get('captures:' + id, 'files')) || []
+    if (!photo || !thumb || captures.length !== (p.captureCount || 0))
+      throw Error('Local photo files are missing. Check the station backup.')
+    if (photo.size > 12000000)
+      throw Error(
+        'This image exceeds the 12 MB upload limit. You can still download it locally.',
+      )
     progress.set(id, 0)
     changed()
     const result = await api(
       action,
       data,
-      { photo: await get(id, 'files'), thumb },
+      {
+        photo,
+        thumb,
+        ...Object.fromEntries(captures.map((shot, i) => ['capture' + i, shot])),
+      },
       (n) => {
         progress.set(id, n)
         changed()
@@ -169,25 +240,46 @@ async function processJob(job, settings) {
         id,
         { ...p, error: null, status: 'Uploaded', expires: result.expires },
       ],
-      ...(!settings.backup ? [['files', id]] : []),
+      ...((p.original ? !p.keepOriginal : !settings.backup)
+        ? [
+            ['files', id],
+            ['files', 'captures:' + id],
+          ]
+        : []),
     ])
   } else if (action === 'frame') {
-    const { file, thumbnail, ...data } = job.frame
-    await api(action, data, { file, thumbnail })
+    const { file, thumbnail, ...data } = migrateLocalFrame(job.frame)
+    // A legacy toggle on a former seed no longer needs a cloud write.
+    if (isDefaultLayout(data.id)) return
+    const bundled = isBundled(data.id) && typeof file === 'string'
+    await api(
+      action,
+      data,
+      bundled ? {} : { file: await frameBlob(file), thumbnail },
+      (n) => {
+        progress.set(id, n)
+        changed()
+      },
+    )
   } else if (action === 'settings') {
     const { logo, background, ...data } = job.settings
-    await api(action, data, { logo, background })
+    await api(action, data, { logo, background }, (n) => {
+      progress.set(id, n)
+      changed()
+    })
   } else if (action === 'delete') {
     await api('delete', { id })
     await atomic([
       ['photos', id],
       ['files', id],
+      ['files', 'captures:' + id],
     ])
-  } else await api(action, { id })
+  } else if (action !== 'removeFrame' || !isDefaultLayout(id))
+    await api(action, { id })
 }
 let working
 export function sync(force = false) {
-  if (working) return working
+  if (working) return force ? working.then(() => sync(true)) : working
   if (!cloud || !navigator.onLine) return Promise.resolve()
   const run = async () => {
     if (!(await list('queue')).length || !(await credential())) return
@@ -198,6 +290,7 @@ export function sync(force = false) {
       const job = jobs.find(
         (j) =>
           !done.has(j.key) &&
+          (j.action === 'upload' || adminToken) &&
           (force ||
             (!j.next
               ? !j.deferred || settings.sync
@@ -206,6 +299,8 @@ export function sync(force = false) {
       if (!job) break
       const { key, id } = job
       done.add(key)
+      progress.set(id, 0)
+      changed()
       try {
         await processJob(job, settings)
         if ((await get(key, 'queue'))?.revision === job.revision)
@@ -276,6 +371,7 @@ export async function deletePhoto(p) {
     await atomic([
       ['photos', p.id],
       ['files', p.id],
+      ['files', 'captures:' + p.id],
       ['queue', 'upload:' + p.id],
     ])
   notify()

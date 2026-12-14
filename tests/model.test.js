@@ -2,7 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   crop,
-  presets,
+  rawPhoto,
+  preferredFrame,
+  defaults,
+  slot,
   missing,
   regions,
   scaleFrame,
@@ -13,21 +16,21 @@ test('no stretching and no gaps when cropping landscape to portrait', () => {
   assert.deepEqual(crop(1600, 900, 600, 900), [500, 0, 600, 900])
   assert.deepEqual(crop(900, 1600, 900, 600), [0, 500, 900, 600])
 })
-test('all built-ins and partial retake ordering', () => {
-  assert.deepEqual(
-    presets.map((f) => f.slots.length),
-    [1, 1, 2, 3, 4, 4, 1],
-  )
-  for (const f of presets)
-    for (const p of f.slots)
-      assert.ok(
-        p.x >= 0 && p.y >= 0 && p.w + p.x <= f.width && p.h + p.y <= f.height,
-      )
-  assert.deepEqual(missing(presets[4], [1, null, 1]), [1, 3])
-  assert.equal(
-    scaleFrame(presets[0], 2400, 3600).slots[0].x,
-    2 * presets[0].slots[0].x,
-  )
+test('raw is the permanent fallback and custom frames preserve retake order', () => {
+  assert.equal(defaults.uploadRaw, false)
+  assert.equal(defaults.frame, rawPhoto.id)
+  assert.equal(preferredFrame({ frame: 'stale' }, []), rawPhoto)
+  assert.deepEqual(missing(rawPhoto, []), [0])
+  const custom = {
+    id: 'frame',
+    width: 100,
+    height: 200,
+    active: true,
+    slots: Array.from({ length: 4 }, () => slot(10, 20, 80, 30)),
+  }
+  assert.equal(preferredFrame({ frame: 'frame' }, [custom]), custom)
+  assert.deepEqual(missing(custom, [1, null, 1]), [1, 3])
+  assert.equal(scaleFrame(custom, 200, 400).slots[0].x, 20)
   assert.ok(!validSize(8000, 8000))
 })
 test('detect transparent windows without joining neighboring rows', () => {

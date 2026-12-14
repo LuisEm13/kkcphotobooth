@@ -3,7 +3,7 @@ const server = await createServer({
   server: { host: 'localhost', port: 5186, strictPort: true },
   define: {
     'import.meta.env.VITE_SUPABASE_URL': '""',
-    'import.meta.env.VITE_SUPABASE_ANON_KEY': '""',
+    'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': '""',
   },
 })
 server.middlewares.stack.unshift({
@@ -19,7 +19,7 @@ const simulated = await createServer({
   server: { host: 'localhost', port: 5187, strictPort: true },
   define: {
     'import.meta.env.VITE_SUPABASE_URL': '"https://kkc.invalid"',
-    'import.meta.env.VITE_SUPABASE_ANON_KEY': '"test-only"',
+    'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': '"sb_publishable_test"',
   },
 })
 await simulated.listen()
