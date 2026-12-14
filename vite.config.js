@@ -85,8 +85,8 @@ export default defineConfig(({ mode }) => {
         manifest: {
           name: 'KKC Photo Booth',
           short_name: 'KKC Booth',
-          theme_color: '#073526',
-          background_color: '#073526',
+          theme_color: '#540808',
+          background_color: '#540808',
           display: 'standalone',
           icons: [192, 512].map((n) => ({
             src: '/icon-' + n + '.png',

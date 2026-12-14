@@ -419,6 +419,7 @@ function Review() {
   )
 }
 export function GuestDownload() {
+  const { s } = useBooth()
   const { token: path } = useParams(),
     { hash } = useLocation(),
     token = path === 'share' ? hash.slice(1) : path,
@@ -446,8 +447,17 @@ export function GuestDownload() {
     }
   }, [token])
   return (
-    <main className="guest stack items-center justify-center">
-      <img width="120" src="/camera.svg" alt="" />
+    <main className="guest guest-download stack items-center justify-center">
+      {s.theme === 'Christmas' ? (
+        <img
+          className="download-mark"
+          width="120"
+          src="/navidad/pascua.webp"
+          alt="Pascua de Navidad"
+        />
+      ) : (
+        <img width="120" src="/camera.svg" alt="" />
+      )}
       <h2>KKC Photo Booth</h2>
       <h3>Merry Christmas!</h3>
       {file ? (

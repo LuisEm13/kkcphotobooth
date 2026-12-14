@@ -24,7 +24,7 @@
     16px DM,
     sans-serif;
   color: #13382c;
-  background: #052e21;
+  background: #540808;
 }
 [data-theme] {
   --pine: #083c2c;
@@ -141,10 +141,6 @@ small {
   color: var(--cream);
   text-align: center;
   overflow: hidden;
-}
-[data-theme='Christmas'] .welcome {
-  background-image: url('/village.webp');
-  background-size: 100% 100%;
 }
 [data-theme] .welcome.custom {
   background-size: cover;
@@ -311,11 +307,6 @@ h1 {
   background: var(--pine);
   color: var(--cream);
   padding: 1.4rem 4vw 3rem;
-}
-[data-theme='Christmas'] .guest {
-  background:
-    linear-gradient(#062e22eb, #062e22f7),
-    url('/village.webp') center/cover fixed;
 }
 .guest > h2 {
   margin: 0.3rem 0 0.8rem;
@@ -713,9 +704,6 @@ input {
   }
 }
 @media (max-aspect-ratio: 1/1) {
-  [data-theme='Christmas'] .welcome {
-    background-size: auto 100%;
-  }
   .invitation {
     top: 44%;
   }

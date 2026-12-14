@@ -5,6 +5,7 @@ import { Fullscreen, useURL } from '../components/UI'
 import { unlock } from '../lib/audio'
 import { createSession } from '../lib/model'
 import { remove } from '../lib/store'
+import Navidad from '../components/Navidad'
 export default function Welcome() {
   const { s, enabled, change, draft, online, full, fullscreen, report } =
       useBooth(),
@@ -18,9 +19,15 @@ export default function Welcome() {
     change(createSession(s, enabled, { skipSelection: s.lock }))
     navigate('/photobooth')
   }
+  const poster = s.theme === 'Christmas' && !bg
+  const startButton = (
+    <button className="start" onClick={start}>
+      <Camera strokeWidth={2.2} /> Start Photo Booth
+    </button>
+  )
   return (
     <main
-      className={'welcome ' + (bg ? 'custom' : '')}
+      className={'welcome ' + (bg ? 'custom' : poster ? 'poster' : '')}
       style={
         bg
           ? {
@@ -62,27 +69,31 @@ export default function Welcome() {
           </button>
         )}
       </div>
-      <section className="invitation">
-        <img src={logo || '/camera.svg'} className="emblem" alt="" />
-        <div className="eyebrow">
-          <span />
-          {s.event}
-          <span />
-        </div>
-        <h1>
-          {s.title === 'KKC Photo Booth' ? (
-            <>
-              KKC <span className="whitespace-nowrap">Photo Booth</span>
-            </>
-          ) : (
-            s.title
-          )}
-        </h1>
-        <p>{s.message}</p>
-        <button className="start" onClick={start}>
-          <Camera strokeWidth={2.2} /> Start Photo Booth
-        </button>
-      </section>
+      {poster ? (
+        <Navidad s={s} logo={logo}>
+          {startButton}
+        </Navidad>
+      ) : (
+        <section className="invitation">
+          <img src={logo || '/camera.svg'} className="emblem" alt="" />
+          <div className="eyebrow">
+            <span />
+            {s.event}
+            <span />
+          </div>
+          <h1>
+            {s.title === 'KKC Photo Booth' ? (
+              <>
+                KKC <span className="whitespace-nowrap">Photo Booth</span>
+              </>
+            ) : (
+              s.title
+            )}
+          </h1>
+          <p>{s.message}</p>
+          {startButton}
+        </section>
+      )}
     </main>
   )
 }

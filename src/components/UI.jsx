@@ -31,12 +31,19 @@ export function Fullscreen() {
   )
 }
 export function Head({ back, disabled }) {
-  const { online } = useBooth()
+  const { online, s } = useBooth()
+  const logo = useURL(s.logo)
   return (
     <header className="flex items-center justify-between gap-4">
       <button className="subtle" disabled={disabled} onClick={back}>
         <ArrowLeft /> Back
       </button>
+      {s.theme === 'Christmas' && (
+        <div className="booth-brand">
+          <img src={logo || '/navidad/kkc.svg'} alt={logo ? s.event : 'KKC'} />{' '}
+          Photo Booth
+        </div>
+      )}
       <div className="row">
         {!online && (
           <span className="row">

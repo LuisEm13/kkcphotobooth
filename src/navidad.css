@@ -1,0 +1,469 @@
+@font-face {
+  font-family: Oswald;
+  src: url('@fontsource/oswald/files/oswald-latin-600-normal.woff2')
+    format('woff2');
+  font-display: swap;
+  font-weight: 600;
+}
+
+[data-theme='Christmas'] {
+  --pine: #510708;
+  --cream: #fff3db;
+  --gold: #ffda80;
+  --paper: #fcf6e9;
+  --ink: #481c12;
+  --red: #ad171c;
+  --fiesta: url('/navidad/fiesta.webp');
+  --amber: linear-gradient(#ffe499, #ffbc44 75%, #f0a331);
+  --shade: #350204;
+}
+
+.poster {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  min-height: 100svh;
+  height: auto;
+  background-image: var(--fiesta);
+  background-size: 100% 100%;
+  isolation: isolate;
+  padding: 7svh 0 6svh;
+}
+.poster .snow i {
+  opacity: 0.49;
+  background: #ffda7a;
+  box-shadow: 0 0 7px 1px #ffbf48;
+}
+.church-mark {
+  position: absolute;
+  width: clamp(60px, min(6.7vw, 10.8svh), 144px);
+  height: clamp(48px, min(5.5vw, 8.9svh), 120px);
+  object-fit: contain;
+  left: 2.8vw;
+  top: 3svh;
+  filter: drop-shadow(0 2px 4px #120100) drop-shadow(0 0 10px #180200);
+}
+.celebration {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(55vw, 94svh);
+  text-shadow: 0 2px 6px #270000;
+  position: relative;
+  animation: rise 0.55s ease-out;
+}
+.pascua {
+  width: 100%;
+  height: auto;
+  filter: drop-shadow(0 12px 14px #26000099);
+}
+.celebration h1 {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.46em;
+  margin: 1.3svh auto 1svh;
+  font:
+    600 min(3.1vw, 5.1svh)/1.18 Oswald,
+    sans-serif;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+  color: #ffdda0;
+  text-shadow:
+    0 2px 0 #751607,
+    0 4px 12px #300;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.celebration h1::before,
+.celebration h1::after {
+  content: '✦';
+  color: #ffbd43;
+  font-size: 0.6em;
+  text-shadow: 0 0 14px #ffc14399;
+}
+.celebration p {
+  font:
+    italic clamp(16px, min(1.65vw, 2.75svh), 36px)/1.35 Lora,
+    Georgia,
+    serif;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.poster .start,
+[data-theme='Christmas'] .guest .primary {
+  background: var(--amber);
+  color: #571411;
+  border: 2px solid #ffedb6;
+  box-shadow:
+    inset 0 0 0 2px #c77420,
+    inset 0 0 0 3px #fff0ad,
+    0 5px #812602,
+    0 10px 24px #19000080;
+  text-shadow: 0 1px #ffefb3;
+  font-weight: 800;
+}
+.poster .start {
+  height: clamp(56px, 8.5svh, 106px);
+  font-size: clamp(18px, min(1.9vw, 3.1svh), 40px);
+  margin-top: 3svh;
+  padding-inline: 1.85em;
+}
+.poster .start:hover,
+[data-theme='Christmas'] .guest .primary:hover {
+  background: linear-gradient(#fff3bb, #ffcd55);
+  box-shadow:
+    inset 0 0 0 2px #ce8124,
+    0 5px #842402,
+    0 8px 30px #ffb13b77;
+}
+.event-line {
+  color: #ffdaa0;
+  font-size: clamp(10px, min(1vw, 1.65svh), 20px);
+  text-transform: uppercase;
+  font-weight: 750;
+  letter-spacing: 0.17em;
+  margin-top: 3.6svh;
+  overflow-wrap: anywhere;
+  max-width: 98%;
+}
+.event-board {
+  position: absolute;
+  top: 48%;
+  width: min(16.6vw, 31svh);
+  aspect-ratio: 1.37;
+  border-radius: 6%;
+  background: url('/navidad/wood.webp') center / 102% 111% no-repeat;
+  filter: drop-shadow(0 0.45em 0.45em #250101cc);
+  font:
+    600 min(1.3vw, 2.3svh)/1.15 Oswald,
+    sans-serif;
+  color: #ffcc69;
+  text-shadow: 0 2px 3px #1f0600;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+}
+.date-board {
+  left: 16%;
+  transform: translate(-50%, -50%) rotate(-2deg);
+}
+.date-board b {
+  display: block;
+  font-size: 2.65em;
+  line-height: 1.12;
+  color: var(--cream);
+  font-weight: 600;
+}
+.venue {
+  font-size: 0.78em;
+  display: flex;
+  align-items: center;
+  gap: 0.26em;
+  margin-top: 0.7em;
+  color: var(--cream);
+}
+.venue svg {
+  width: 1.05em;
+  height: 1.05em;
+  color: #ffbe47;
+}
+.verse-board {
+  right: 16%;
+  transform: translate(50%, -50%) rotate(2deg);
+}
+.verse-board strong {
+  font-weight: 600;
+}
+.verse-board p {
+  width: 80%;
+  margin-top: 0.56em;
+  color: var(--cream);
+  font:
+    italic 0.92em/1.32 Lora,
+    Georgia,
+    serif;
+  letter-spacing: normal;
+  text-transform: none;
+  text-wrap: balance;
+}
+[data-theme='Christmas'] :is(.glass, .subtle) {
+  background: #32070edb;
+  color: #ffe8ba;
+  border-color: #ffcf7f9e;
+  box-shadow: 0 2px 8px #18010050;
+}
+[data-theme='Christmas'] :is(.glass, .subtle):hover {
+  background: #8d1411;
+}
+[data-theme='Christmas'] .guest {
+  background-color: var(--shade);
+  isolation: isolate;
+  position: relative;
+}
+[data-theme='Christmas'] .guest::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background-color: var(--shade);
+  background-image:
+    linear-gradient(#27000099, #390202bb 40%, #310001ab), var(--fiesta);
+  background-position: center;
+  background-size: 100% 100%;
+}
+[data-theme='Christmas'] .guest > header {
+  position: relative;
+  z-index: 1;
+}
+.booth-brand {
+  display: flex;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  align-items: center;
+  gap: 0.52em;
+  font:
+    600 1.04rem/1 Oswald,
+    sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #ffe9be;
+  text-shadow: 0 2px 5px #220403;
+}
+.booth-brand img {
+  width: 2.8rem;
+  filter: drop-shadow(0 2px 3px #200);
+}
+[data-theme='Christmas'] .guest > :is(h2, h3) {
+  text-shadow: 0 3px 12px #210101b0;
+  text-wrap: balance;
+}
+[data-theme='Christmas'] .guest > h2 {
+  margin-top: 0.7rem;
+}
+[data-theme='Christmas'] .guest :is(.tile, .filterbar button) {
+  border-color: #edc07966;
+  background: #3e0808cf;
+}
+[data-theme='Christmas'] .guest :is(.tile, .filterbar button):hover {
+  background: #7c1d14;
+}
+[data-theme='Christmas'] .guest .chosen {
+  background: #782114ed !important;
+}
+[data-theme='Christmas'] .raw-icon {
+  background: radial-gradient(at top, #fff4d6, #e8bc73);
+  color: #652416;
+}
+[data-theme='Christmas'] .slot {
+  background: #f2dec0;
+  color: #a3744f;
+}
+[data-theme='Christmas'] :is(.review aside, .choose aside) {
+  background: linear-gradient(150deg, #510f0cf5, #2e0506eb);
+  border: 1px solid #e2a35488;
+  box-shadow:
+    inset 0 0 0 4px #330a0777,
+    0 8px 24px #2101015c;
+  border-radius: 22px;
+  padding: clamp(1rem, 2.5vw, 2rem);
+}
+[data-theme='Christmas'] .feed,
+[data-theme='Christmas'] .guest .final {
+  box-shadow:
+    0 0 0 2px #efa93c,
+    0 0 0 5px #49230d,
+    0 10px 26px #1b00008a;
+  border-radius: 12px;
+}
+[data-theme='Christmas'] .feed {
+  background: #1a0906;
+}
+[data-theme='Christmas'] .guest-download {
+  padding: max(1.5rem, 5svh) 5vw;
+  gap: 1.1rem;
+}
+[data-theme='Christmas'] .download-mark {
+  width: min(42vw, 24svh);
+  filter: drop-shadow(0 4px 5px #250002);
+}
+[data-theme='Christmas'] .guest-download h2 {
+  font:
+    600 clamp(1.4rem, 3.5svh, 2.5rem)/1.15 Oswald,
+    sans-serif;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--gold);
+  margin: 0;
+}
+[data-theme='Christmas'] .guest-download h3 {
+  font:
+    italic clamp(1.15rem, 2.6svh, 2rem)/1.2 Lora,
+    serif;
+}
+[data-theme='Christmas'] .guest-download .final {
+  max-height: 47svh;
+}
+[data-theme='Christmas'] .manage nav {
+  background:
+    linear-gradient(#3c0103d4, #480609e6),
+    var(--fiesta) center / cover;
+}
+
+@media (max-aspect-ratio: 1/1) {
+  [data-theme='Christmas'] {
+    --fiesta: url('/navidad/fiesta-mobile.webp');
+  }
+}
+@media (max-aspect-ratio: 6/5), (max-width: 900px), (max-height: 520px) {
+  .poster {
+    padding-block: 11svh 8svh;
+  }
+  .verse-board,
+  .event-line.standard {
+    display: none;
+  }
+  .celebration {
+    width: min(82vw, 91svh);
+  }
+  .celebration h1 {
+    font-size: min(6.8vw, 5svh);
+  }
+  .date-board {
+    position: static;
+    transform: none;
+    background: none;
+    flex-direction: row;
+    width: auto;
+    aspect-ratio: auto;
+    font-size: clamp(12px, min(2.5vw, 2svh), 21px);
+    letter-spacing: 0.035em;
+    gap: 0.95em;
+    margin-top: 3.5svh;
+  }
+  .date-board b {
+    display: inline;
+    font-size: inherit;
+    color: inherit;
+  }
+  .venue {
+    border-left: 1px solid #ffce79;
+    padding-left: 0.95em;
+    margin: 0;
+    font-size: inherit;
+  }
+}
+@media (max-aspect-ratio: 1/1) {
+  .church-mark {
+    left: 50%;
+    transform: translateX(-50%);
+    top: 10.3svh;
+    width: min(16vw, 9svh);
+    height: min(13vw, 7svh);
+  }
+  .poster {
+    padding-block: 18svh 18svh;
+  }
+  .celebration {
+    width: min(110vw, 60svh);
+  }
+  .celebration h1 {
+    font-size: min(8vw, 4.3svh);
+    margin: 2.1svh 0 1svh;
+    max-width: 88vw;
+  }
+  .celebration p {
+    font-size: min(4.6vw, 2.6svh);
+    max-width: 90vw;
+  }
+  .poster .start {
+    height: clamp(54px, 7.4svh, 84px);
+    font-size: min(5vw, 2.7svh);
+    margin-top: 3.6svh;
+  }
+}
+@media (max-height: 630px) and (orientation: portrait) {
+  .celebration {
+    width: min(108vw, 56svh);
+  }
+  .poster .start {
+    height: 48px;
+    margin-top: 2.5svh;
+  }
+  .date-board {
+    margin-top: 2.5svh;
+  }
+}
+@media (max-width: 800px) {
+  [data-theme='Christmas'] .choose aside {
+    padding: 0.7rem;
+    background: #480806;
+    z-index: 1;
+  }
+  [data-theme='Christmas'] .review aside {
+    margin-bottom: 2rem;
+  }
+  [data-theme='Christmas'] .guest > h2 {
+    margin-top: 1.25rem;
+  }
+  .booth-brand {
+    font-size: 0.85rem;
+    letter-spacing: 0.06em;
+  }
+  .booth-brand img {
+    width: 2.35rem;
+  }
+}
+@media (max-width: 540px) {
+  .booth-brand {
+    left: calc(50% + 16px);
+  }
+  .booth-brand:has(+ .row span) {
+    display: none;
+  }
+  .poster .tools {
+    gap: 7px;
+    right: 10px;
+    top: 10px;
+  }
+  .poster .glass {
+    width: 44px;
+    height: 44px;
+  }
+  .poster .tools span {
+    font-size: 0.85rem;
+    background: #340400c9;
+    padding-inline: 0.5rem;
+    border-radius: 24px;
+  }
+}
+@media (max-width: 370px) {
+  .booth-brand {
+    display: none;
+  }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .celebration {
+    width: 76svh;
+  }
+  .poster {
+    padding-block: 6svh 5svh;
+  }
+  .poster .start {
+    height: 44px;
+    font-size: 16px;
+  }
+  .date-board {
+    display: none;
+  }
+  .church-mark {
+    width: 52px;
+  }
+}

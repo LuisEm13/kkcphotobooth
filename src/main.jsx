@@ -6,6 +6,7 @@ import Welcome from './pages/Welcome'
 import { Booth } from './pages/Booth'
 import { GuestDownload, Preview } from './pages/Preview'
 import './style.css'
+import './navidad.css'
 const Management = lazy(() => import('./pages/Management'))
 class Boundary extends React.Component {
   state = {}
