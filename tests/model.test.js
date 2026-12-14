@@ -4,6 +4,7 @@ import {
   crop,
   rawPhoto,
   preferredFrame,
+  createSession,
   defaults,
   slot,
   missing,
@@ -32,6 +33,29 @@ test('raw is the permanent fallback and custom frames preserve retake order', ()
   assert.deepEqual(missing(custom, [1, null, 1]), [1, 3])
   assert.equal(scaleFrame(custom, 200, 400).slots[0].x, 20)
   assert.ok(!validSize(8000, 8000))
+})
+test('new sessions respect mode permissions, preferred frame and filter settings', () => {
+  const custom = { id: 'holiday', active: true }
+  const enabled = [rawPhoto, custom]
+  const settings = {
+    ...defaults,
+    frame: custom.id,
+    filter: 'Sepia',
+    lock: true,
+  }
+  const session = createSession(settings, enabled)
+  assert.equal(session.stage, 'frame')
+  assert.equal(session.frame, custom)
+  assert.equal(session.filter, 'Sepia')
+  assert.equal(
+    createSession(settings, enabled, { skipSelection: true }).stage,
+    'filter',
+  )
+  assert.equal(
+    createSession({ ...settings, change: false }, enabled).stage,
+    'filter',
+  )
+  assert.equal(createSession(settings, [rawPhoto]).stage, 'camera')
 })
 test('detect transparent windows without joining neighboring rows', () => {
   const data = new Uint8Array(400).fill(255)

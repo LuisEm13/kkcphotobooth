@@ -3,19 +3,11 @@ import { Camera, Settings, WifiOff } from 'lucide-react'
 import { useBooth } from '../context'
 import { Fullscreen, useURL } from '../components/UI'
 import { unlock } from '../lib/audio'
+import { createSession } from '../lib/model'
 import { remove } from '../lib/store'
 export default function Welcome() {
-  const {
-      s,
-      preferred,
-      enabled,
-      change,
-      draft,
-      online,
-      full,
-      fullscreen,
-      report,
-    } = useBooth(),
+  const { s, enabled, change, draft, online, full, fullscreen, report } =
+      useBooth(),
     navigate = useNavigate(),
     bg = useURL(s.background),
     logo = useURL(s.logo)
@@ -23,19 +15,7 @@ export default function Welcome() {
     unlock()
     if (s.kiosk && !full) fullscreen()
     if (draft?.saved) remove(draft.id, 'drafts').catch(report)
-    change({
-      id: crypto.randomUUID(),
-      frame: preferred,
-      shots: [],
-      filter: preferred.raw ? 'Original' : s.filter,
-      stage:
-        enabled.length > 1 && !s.lock && s.change
-          ? 'frame'
-          : preferred.raw || !s.allowFilters
-            ? 'camera'
-            : 'filter',
-      created: Date.now(),
-    })
+    change(createSession(s, enabled, { skipSelection: s.lock }))
     navigate('/photobooth')
   }
   return (

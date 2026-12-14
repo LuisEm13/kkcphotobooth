@@ -146,7 +146,12 @@ test('capture, retake, download, gallery, print and export', async ({
   await expect(page.getByText('Print preview')).toBeVisible()
   await page.getByTitle('Close').click()
   await button(page, 'Start New Session').click()
-  await expect(button(page, 'Start Photo Booth')).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Choose your photo' }),
+  ).toBeVisible()
+  await expect(page.locator('.chosen')).toContainText('Raw Photo (No Frame)')
+  await button(page, 'Continue').click()
+  await expect(button(page, 'Take Photo')).toBeEnabled()
   await page.goto('/gallery')
   await unlock(page)
   await expect(page.getByText('Local only', { exact: true })).toHaveCount(3)
@@ -219,20 +224,42 @@ test('raw retention and guest permissions are independent of framed output', asy
   })
   expect(same).toBe(true)
   await button(page, 'Start New Session').click()
-  await expect(button(page, 'Start Photo Booth')).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Choose your photo' }),
+  ).toBeVisible()
+  await expect(page.locator('.chosen')).toContainText('Raw Photo (No Frame)')
   const saved = await page.evaluate(async () => {
     const { get, list } = await import('/src/lib/store.js')
     const photos = await list('photos')
-    return [
-      photos.length,
-      photos[0].original,
-      photos[0].shareable,
-      (await get(photos[0].id, 'files')).type,
-      (await list('queue')).length,
-      (await list('drafts')).length,
-    ]
+    const drafts = await list('drafts')
+    return {
+      photos: photos.length,
+      original: photos[0].original,
+      shareable: photos[0].shareable,
+      type: (await get(photos[0].id, 'files')).type,
+      pending: (await list('queue')).length,
+      draftIds: drafts.map((draft) => draft.id),
+      photoId: photos[0].id,
+      session: sessionStorage.getItem('session'),
+      shots: drafts[0].shots,
+    }
   })
-  expect(saved).toEqual([1, true, false, 'image/png', 0, 0])
+  expect(saved).toMatchObject({
+    photos: 1,
+    original: true,
+    shareable: false,
+    type: 'image/png',
+    pending: 0,
+    draftIds: [saved.session],
+    shots: [],
+  })
+  expect(saved.session).not.toBe(saved.photoId)
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { name: 'Choose your photo' }),
+  ).toBeVisible()
+  await button(page, 'Back').click()
+  await expect(button(page, 'Start Photo Booth')).toBeVisible()
 })
 test('production offline single capture and reload', async ({
   page,
@@ -268,6 +295,10 @@ test('production offline single capture and reload', async ({
     expect([meta.width, meta.height]).toEqual(size)
     expect(meta.format).toBe(format.toLowerCase())
   }
+  await button(page, 'Start New Session').click()
+  await expect(
+    page.getByRole('heading', { name: 'Choose your photo' }),
+  ).toBeVisible()
 })
 test('default camera stays on this station across sync, reload and temporary disconnection', async ({
   page,

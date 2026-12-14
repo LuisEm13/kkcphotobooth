@@ -5,14 +5,14 @@ import {
   Printer,
   RotateCcw,
   Check,
-  House,
+  Camera,
   QrCode,
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Head, Field, useURL } from '../components/UI'
 import Print from '../components/Print'
 import { useBooth } from '../context'
-import { filters, token } from '../lib/model'
+import { createSession, filters, token } from '../lib/model'
 import {
   compose,
   decode,
@@ -193,6 +193,14 @@ function Review() {
         sync().catch(report)
       }
       if (action === 'new') {
+        const next = createSession(s, enabled)
+        await atomic([
+          ['drafts', d.id],
+          ['drafts', next.id, next],
+        ])
+        change(next, { alreadySaved: true })
+        nav('/photobooth', { replace: true })
+      } else if (action === 'home') {
         await remove(d.id, 'drafts')
         change(null)
         nav('/', { replace: true })
@@ -256,7 +264,7 @@ function Review() {
         disabled={busy}
         back={() =>
           d.saved
-            ? finish('new')
+            ? finish('home')
             : edit('camera', s.retake ? 0 : null, !s.retake)
         }
       />
@@ -386,7 +394,7 @@ function Review() {
             className={d.saved ? 'primary' : ''}
             onClick={() => finish('new')}
           >
-            <House /> Start New Session
+            <Camera /> Start New Session
           </button>
           {!trusted && canDownload && (
             <small>

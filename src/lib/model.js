@@ -48,6 +48,26 @@ export function preferredFrame(settings, frames) {
     rawPhoto
   )
 }
+export function createSession(
+  settings,
+  enabled,
+  { skipSelection = false } = {},
+) {
+  const frame = preferredFrame(settings, enabled)
+  const choose = settings.change && enabled.length > 1 && !skipSelection
+  return {
+    id: crypto.randomUUID(),
+    frame,
+    shots: [],
+    filter: frame.raw ? 'Original' : settings.filter,
+    stage: choose
+      ? 'frame'
+      : frame.raw || !settings.allowFilters
+        ? 'camera'
+        : 'filter',
+    created: Date.now(),
+  }
+}
 export const defaults = {
   event: 'KKC Christmas Party',
   date: '',
