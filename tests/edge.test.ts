@@ -31,7 +31,7 @@ let permissions = ['manage', 'upload']
 let allow = true
 let adminRecord: Record<string, string> | undefined
 let session = ''
-let adminFields = {}
+const sessions = new Set<string>()
 let uploadRaw = false
 let downloadRaw = true
 const uploads: string[] = []
@@ -46,17 +46,48 @@ globalThis.fetch = async (input, init) => {
     path = url.pathname
   assert.equal(url.hostname, 'project.invalid')
   if (path.endsWith('rpc/kkc_rate')) return json(allow)
-  if (path.endsWith('rpc/kkc_reserve')) return json('reserved')
+  if (path.endsWith('booth_revision')) return json({ version: 'test-revision' })
+  if (path.endsWith('rpc/kkc_reserve_photo')) return json('reserved')
+  if (path.endsWith('rpc/kkc_start_admin')) {
+    const { session_hash, expected } = await req.json()
+    if (adminRecord?.digest !== expected) return json(false)
+    sessions.add(session_hash)
+    return json(true)
+  }
+  if (path.endsWith('rpc/kkc_change_password')) {
+    const { session_hash, expected, new_salt, new_digest } = await req.json()
+    if (!sessions.has(session_hash) || expected !== adminRecord?.digest)
+      return json(false)
+    sessions.clear()
+    adminRecord = { salt: new_salt, digest: new_digest }
+    return json(true)
+  }
+  if (path.endsWith('admin_sessions')) {
+    const key = url.searchParams.get('token_hash')?.slice(3) || ''
+    if (req.method === 'DELETE') {
+      sessions.delete(key)
+      return json([])
+    }
+    assert.ok(url.searchParams.get('last_active')?.startsWith('gt.'))
+    return json(
+      sessions.has(key) ? [{ last_active: new Date().toISOString() }] : [],
+    )
+  }
   if (path.endsWith('booth_admin')) {
     if (req.method === 'POST') {
       adminRecord = await req.json()
       return json({})
     }
-    return json(adminRecord ? [adminRecord] : [])
+    return json(
+      req.headers.get('accept')?.includes('vnd.pgrst.object')
+        ? adminRecord
+        : adminRecord
+          ? [adminRecord]
+          : [],
+    )
   }
   if (path.endsWith('trusted_devices')) {
     if (req.method === 'PATCH') {
-      adminFields = await req.json()
       return json({})
     }
     const found =
@@ -69,7 +100,6 @@ globalThis.fetch = async (input, init) => {
             {
               id,
               permissions,
-              ...adminFields,
               last_used_at: new Date().toISOString(),
             },
           ]
@@ -121,6 +151,7 @@ globalThis.fetch = async (input, init) => {
     return json(
       photo &&
         (!url.searchParams.has('id') ||
+          url.searchParams.get('id') === 'in.(' + photo.id + ')' ||
           url.searchParams.get('id') === 'eq.' + photo.id) &&
         (!query || query === 'eq.' + photo.download_token_hash)
         ? [photo]
@@ -131,6 +162,12 @@ globalThis.fetch = async (input, init) => {
     const { paths } = await req.json()
     assert.ok(storedFrame)
     assert.deepEqual(paths, [storedFrame.storage_path])
+    return json(
+      paths.map((path: string) => ({ path, signedURL: '/signed/' + path })),
+    )
+  }
+  if (path.endsWith('object/sign/photos')) {
+    const { paths } = await req.json()
     return json(
       paths.map((path: string) => ({ path, signedURL: '/signed/' + path })),
     )
@@ -178,14 +215,15 @@ Deno.test(
       'file',
       'upload',
       'gallery',
+      'exportFiles',
       'renew',
       'settings',
       'delete',
       'frame',
       'removeFrame',
     ])
-      assert.equal((await call(action)).status, 401)
-    assert.equal((await call('gallery', {}, {}, 'b'.repeat(64))).status, 401)
+      assert.equal((await call(action)).status, action === 'upload' ? 401 : 403)
+    assert.equal((await call('gallery', {}, {}, 'b'.repeat(64))).status, 403)
     assert.equal((await call('public', {}, {}, '', 'invalid')).status, 403)
     permissions = ['upload']
     assert.equal((await call('frame', {}, {}, device)).status, 403)
@@ -200,6 +238,10 @@ Deno.test(
   async () => {
     const password = 'fixture-only-Event'
     assert.equal((await call('gallery', {}, {}, device)).status, 403)
+    assert.equal(
+      (await call('adminUnlock', { password, setup: true })).status,
+      401,
+    )
     assert.deepEqual(await (await call('adminStatus', {}, {}, device)).json(), {
       setup: true,
     })
@@ -220,9 +262,7 @@ Deno.test(
       (await call('adminUnlock', { setup: true, password }, {}, device)).status,
       403,
     )
-    session = (
-      await (await call('adminUnlock', { password }, {}, device)).json()
-    ).session
+    session = (await (await call('adminUnlock', { password })).json()).session
     const data = {
       id: frameId,
       width: 120,
@@ -250,7 +290,7 @@ Deno.test(
       403,
     )
     assert.equal((await call('removeFrame', layout, {}, device)).status, 403)
-    assert.equal((await call('frame', data, { file: png }, device)).status, 200)
+    assert.equal((await call('frame', data, { file: png })).status, 200)
     assert.ok(
       uploads.includes(
         '/storage/v1/object/frames/' +
@@ -306,11 +346,17 @@ Deno.test(
     assert.equal(photo?.download_token_hash, await hash(token))
     assert.equal(photo?.capture_bytes, jpg.size)
     assert.equal((await call('upload', data, files, device)).status, 200)
-    assert.equal(uploads.filter((p) => p.endsWith('final.jpg')).length, 1)
+    assert.equal(photo?.photo_type, 'framed')
+    assert.equal(photo?.session_id, id)
+    assert.equal(
+      uploads.filter((p) => p.endsWith('/framed/' + id + '/' + id + '.jpg'))
+        .length,
+      1,
+    )
     assert.equal((await call('redeem', { token: '0'.repeat(64) })).status, 404)
     assert.equal((await call('redeem', { token, capture: 0 })).status, 200)
     assert.deepEqual(signed, [
-      '/storage/v1/object/sign/photos/' + id + '/final.jpg',
+      '/storage/v1/object/sign/photos/framed/' + id + '/' + id + '.jpg',
     ])
     if (photo) photo.download_expires_at = '2000-01-01T00:00:00Z'
     assert.equal((await call('redeem', { token })).status, 410)
@@ -318,7 +364,7 @@ Deno.test(
   },
 )
 Deno.test(
-  'originals require opt-in and QR checks current and saved permissions',
+  'originals respect opt-out and QR checks current and saved permissions',
   async () => {
     const raw = {
       id: crypto.randomUUID(),
@@ -338,7 +384,11 @@ Deno.test(
     assert.equal((await call('upload', raw, files, device)).status, 409)
     uploadRaw = true
     assert.equal((await call('upload', raw, files, device)).status, 200)
-    assert.ok(uploads.some((p) => p.endsWith(raw.id + '/original.png')))
+    assert.equal(photo?.photo_type, 'raw')
+    assert.equal(photo?.session_id, id)
+    assert.ok(
+      uploads.some((p) => p.endsWith('/raw/' + id + '/' + raw.id + '.png')),
+    )
     assert.equal((await call('redeem', { token: raw.token })).status, 200)
     downloadRaw = false
     assert.equal((await call('redeem', { token: raw.token })).status, 403)
@@ -355,5 +405,47 @@ Deno.test(
       200,
     )
     assert.equal((await call('redeem', { token: raw.token })).status, 404)
+  },
+)
+
+Deno.test(
+  'two independent admin sessions without station registration, sign out, password rotation and upload isolation',
+  async () => {
+    const first = session
+    const password = 'fixture-only-Event'
+    const second = (await (await call('adminUnlock', { password })).json())
+      .session
+    assert.notEqual(second, first)
+    assert.equal((await call('adminCheck')).status, 200)
+    assert.equal((await call('adminLock')).status, 200)
+    assert.equal((await call('adminCheck')).status, 403)
+    session = second
+    assert.equal((await call('adminCheck')).status, 200)
+    assert.equal((await call('upload')).status, 401)
+    assert.equal((await call('exportFiles', { ids: ['/invalid'] })).status, 400)
+    assert.equal(
+      (await call('exportFiles', { ids: Array(17).fill(id) })).status,
+      400,
+    )
+    const exports = await (
+      await call('exportFiles', { ids: [photo?.id] })
+    ).json()
+    assert.ok(photo && exports.files[photo.id].includes(photo.storage_path))
+    assert.equal((await call('delete', { id: photo?.id })).status, 200)
+    assert.ok(removed.includes(photo?.storage_path || ''))
+    assert.ok(!removed.includes('framed/' + id + '/' + id + '.jpg'))
+    const third = (await (await call('adminUnlock', { password })).json())
+      .session
+    const next = 'other-fixture-password'
+    assert.equal(
+      (await call('changePassword', { current: password, password: next }))
+        .status,
+      200,
+    )
+    assert.equal((await call('adminCheck')).status, 403)
+    session = third
+    assert.equal((await call('adminCheck')).status, 403)
+    assert.equal((await call('adminUnlock', { password })).status, 403)
+    assert.equal((await call('adminUnlock', { password: next })).status, 200)
   },
 )

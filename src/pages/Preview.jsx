@@ -11,6 +11,7 @@ import {
 import { QRCodeSVG } from 'qrcode.react'
 import { Head, Field, useURL } from '../components/UI'
 import Print from '../components/Print'
+import { photoKind } from '../lib/gallery'
 import { useBooth } from '../context'
 import { createSession, filters, token } from '../lib/model'
 import {
@@ -23,6 +24,7 @@ import {
   originalFile,
   extension,
 } from '../lib/image'
+import { catalog } from '../lib/frames'
 import { atomic, get, remove } from '../lib/store'
 import {
   api,
@@ -88,7 +90,16 @@ export function Preview() {
   )
 }
 function Review() {
-  const { draft: d, change, s, report, trusted, tell, enabled } = useBooth(),
+  const {
+      draft: d,
+      change,
+      s,
+      report,
+      trusted,
+      tell,
+      enabled,
+      nextConfig,
+    } = useBooth(),
     nav = useNavigate(),
     f = d.frame
   const [result, setResult] = useState(),
@@ -151,6 +162,8 @@ function Review() {
           const photo = {
             id,
             original,
+            photoType: original ? 'raw' : 'framed',
+            frameName: f.name,
             session: d.id,
             index,
             name:
@@ -193,7 +206,10 @@ function Review() {
         sync().catch(report)
       }
       if (action === 'new') {
-        const next = createSession(s, enabled)
+        const next = createSession(
+          nextConfig.settings,
+          catalog(nextConfig.frames).filter((f) => f.active && !f.removed),
+        )
         await atomic([
           ['drafts', d.id],
           ['drafts', next.id, next],
@@ -481,18 +497,82 @@ export function GuestDownload() {
     </main>
   )
 }
-export function GalleryPhoto({ photo, close }) {
+export function GalleryPhoto({ photo, close, photos, view }) {
+  const associated = photos.filter(
+    (p) => p.id !== photo.id && photo.session && p.session === photo.session,
+  )
+  const raws = associated
+    .filter((p) => photoKind(p) === 'raw')
+    .sort((a, b) => a.index - b.index)
+  const final = associated.find((p) => photoKind(p) === 'framed')
+  const [showOriginals, show] = useState(false)
+  const [loadError, fail] = useState('')
   const [file, set] = useState(),
     url = useURL(file),
-    { report, s } = useBooth(),
+    { s } = useBooth(),
     [printing, print] = useState(false)
   useEffect(() => {
-    getFile(photo).then(set).catch(report)
-  }, [photo, report])
+    let current = true
+    const exit = (e) => {
+      if (e.key === 'Escape') close()
+    }
+    window.addEventListener('keydown', exit)
+    if (!file && !loadError)
+      getFile(photo)
+        .then((value) => {
+          if (current) set(value)
+        })
+        .catch((e) => {
+          if (current) fail(e.message)
+        })
+    return () => {
+      current = false
+      window.removeEventListener('keydown', exit)
+    }
+  }, [photo, close, file, loadError])
   return (
-    <div className="modal">
+    <div
+      className="modal gallery-preview"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Photo preview"
+    >
       <div className="dialog stack">
-        <button onClick={close}>Close preview</button>
+        <div className="row justify-center">
+          <button autoFocus onClick={close}>
+            Close preview
+          </button>
+          {photoKind(photo) === 'framed' && raws.length > 0 && (
+            <button
+              aria-expanded={showOriginals}
+              onClick={() =>
+                raws.length === 1 ? view(raws[0].id) : show(!showOriginals)
+              }
+            >
+              View Original Photos
+            </button>
+          )}
+          {photoKind(photo) === 'raw' && final && (
+            <button onClick={() => view(final.id)}>View Framed Photo</button>
+          )}
+        </div>
+        {showOriginals && (
+          <div className="row">
+            {raws.map((p) => (
+              <button key={p.id} onClick={() => view(p.id)}>
+                Original {p.index + 1}
+              </button>
+            ))}
+          </div>
+        )}
+        <small>
+          {photo.name} · {photo.width} × {photo.height}
+        </small>
+        {loadError ? (
+          <button onClick={() => fail('')}>{loadError} Retry</button>
+        ) : (
+          !url && <p role="status">Loading photo…</p>
+        )}
         <img className="final" src={url} alt={photo.name} />
         <div className="row">
           <button

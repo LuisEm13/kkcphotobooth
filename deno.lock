@@ -69,6 +69,7 @@
         "npm:@fontsource-variable/dm-sans@^5.3.1",
         "npm:@fontsource-variable/fraunces@^5.3.2",
         "npm:@fontsource/lora@^5.3.1",
+        "npm:@fontsource/oswald@^5.3.1",
         "npm:@playwright/test@^1.66.0",
         "npm:@tailwindcss/vite@^4.3.5",
         "npm:@vitejs/plugin-react@^5.2.0",

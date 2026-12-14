@@ -49,12 +49,28 @@ async function sign(bucket: string, path: string, seconds = 180) {
     .signedUrl
 }
 async function store(bucket: string, path: string, file: File) {
-  unwrap(
-    await db.storage.from(bucket).upload(path, file, {
-      upsert: true,
-      contentType: file.type,
-      cacheControl: '0',
-    }),
+  const storage = db.storage.from(bucket)
+  const { error } = await storage.upload(path, file, {
+    upsert: bucket === 'assets',
+    contentType: file.type,
+    cacheControl: '0',
+  })
+  if (!error) return
+  // A lost response or partial upload may leave an immutable object. Only
+  // accept an identical retry, never overwrite a different photo.
+  if (!/duplicate|already exists/i.test(error.message)) throw error
+  const previous = unwrap(await storage.download(path))
+  const fingerprint = async (b: Blob) =>
+    hex(
+      new Uint8Array(
+        await crypto.subtle.digest('SHA-256', await b.arrayBuffer()),
+      ),
+    )
+  check(
+    previous.size === file.size &&
+      (await fingerprint(previous)) === (await fingerprint(file)),
+    'Storage path already in use.',
+    409,
   )
 }
 async function image(
@@ -122,6 +138,55 @@ async function frameRef(id: string) {
       ?.id ?? null
   )
 }
+// Use the same allowlist for stored settings and the guest-facing response.
+// Station preferences and authentication data never belong in event settings.
+const eventFields = new Set([
+  'event',
+  'date',
+  'title',
+  'message',
+  'greeting',
+  'theme',
+  'frame',
+  'layout',
+  'lock',
+  'change',
+  'mirror',
+  'countdown',
+  'delay',
+  'retake',
+  'allowFilters',
+  'filter',
+  'flash',
+  'animations',
+  'beep',
+  'shutter',
+  'music',
+  'volume',
+  'upload',
+  'quality',
+  'uploadRaw',
+  'saveFramed',
+  'downloadRaw',
+  'downloadFramed',
+  'sync',
+  'limit',
+  'days',
+  'paper',
+  'orientation',
+  'duplicate',
+  'printing',
+  'kiosk',
+  'autoReturn',
+  'timeout',
+  'logoVersion',
+  'backgroundVersion',
+  'saveCaptures',
+])
+function eventSettings(data: Record<string, unknown>) {
+  for (const key of Object.keys(data))
+    if (!eventFields.has(key)) delete data[key]
+}
 async function handle(req: Request) {
   check(
     publishable.includes(req.headers.get('apikey')),
@@ -144,7 +209,8 @@ async function handle(req: Request) {
   await limit('ip-' + (await hash(ip)), 240)
   if (length > 64000)
     check(
-      validToken(req.headers.get('x-device')),
+      validToken(req.headers.get('x-device')) ||
+        validToken(req.headers.get('x-admin')),
       'Station provisioning required.',
       401,
     )
@@ -207,24 +273,30 @@ async function handle(req: Request) {
     check(ttl > 0, 'This QR link has expired.', 410)
     return { url: await sign('photos', row.storage_path, ttl) }
   }
-  if (action !== 'public') {
-    const key = req.headers.get('x-device')
-    check(key && validToken(key), 'Station provisioning required.', 401)
+  const session = req.headers.get('x-admin')
+  const deviceKey = req.headers.get('x-device')
+  const randomSecret = () => hex(crypto.getRandomValues(new Uint8Array(32)))
+  const loginLimit = async () => {
+    await limit('admin-ip-' + (await hash(ip)), 6)
+    await limit('admin-global', 40)
+  }
+  async function station(permission: string) {
+    check(
+      deviceKey && validToken(deviceKey),
+      'Station provisioning required.',
+      401,
+    )
     const device = unwrap(
       await db
         .from('trusted_devices')
-        .select('id,permissions,last_used_at,admin_hash,admin_until')
-        .eq('credential_hash', await hash(key))
+        .select('id,permissions,last_used_at')
+        .eq('credential_hash', await hash(deviceKey))
         .eq('is_active', true)
         .gt('expires_at', now())
         .maybeSingle(),
     )
     check(device, 'Station access expired or revoked.', 401)
-    check(
-      device.permissions.includes(action === 'upload' ? 'upload' : 'manage'),
-      'Permission denied.',
-      403,
-    )
+    check(device.permissions.includes(permission), 'Permission denied.', 403)
     if (
       !device.last_used_at ||
       Date.parse(device.last_used_at) < Date.now() - 60000
@@ -235,76 +307,183 @@ async function handle(req: Request) {
           .update({ last_used_at: now() })
           .eq('id', device.id),
       )
-    if (action === 'adminStatus' || action === 'adminUnlock') {
-      const record = unwrap(
-        await db
-          .from('booth_admin')
-          .select('salt,digest')
-          .eq('id', 1)
-          .maybeSingle(),
-      )
-      if (action === 'adminStatus') return { setup: !record }
-      await limit('admin-' + device.id, 6)
-      check(
-        typeof d.password === 'string' &&
-          d.password.length >= 12 &&
-          d.password.length <= 128,
-        'Use 12–128 characters.',
-      )
-      if (!record) {
-        check(d.setup === true, 'First-time password setup required.', 409)
-        const salt = hex(crypto.getRandomValues(new Uint8Array(32)))
-        const digest = await passwordDigest(d.password, salt)
-        const { error } = await db
-          .from('booth_admin')
-          .insert({ id: 1, salt, digest })
-        check(!error, 'Password setup failed. Refresh and try again.', 409)
-      } else {
-        check(
-          !d.setup &&
-            sameDigest(
-              await passwordDigest(d.password, record.salt),
-              record.digest,
-            ),
-          'Incorrect administrator password.',
-          403,
+    return device.id
+  }
+  function validatePassword(password: unknown): asserts password is string {
+    check(
+      typeof password === 'string' &&
+        password.length >= 12 &&
+        password.length <= 128,
+      'Use 12–128 characters.',
+    )
+  }
+  if (action === 'adminStatus' || action === 'adminUnlock') {
+    if (action === 'adminUnlock') await loginLimit()
+    const record = unwrap(
+      await db
+        .from('booth_admin')
+        .select('salt,digest')
+        .eq('id', 1)
+        .maybeSingle(),
+    )
+    if (action === 'adminStatus') return { setup: !record }
+    validatePassword(d.password)
+    let expected = record?.digest
+    if (!record) {
+      check(d.setup === true, 'First-time password setup required.', 409)
+      // A public visitor cannot claim the first password. An organizer
+      // invite can bootstrap it without registering this browser.
+      if (validToken(d.invite)) {
+        const invite = unwrap(
+          await db
+            .from('station_invites')
+            .delete()
+            .eq('code_hash', await hash(d.invite))
+            .gt('expires_at', now())
+            .select('code_hash')
+            .maybeSingle(),
         )
-      }
-      const session = hex(crypto.getRandomValues(new Uint8Array(32)))
-      unwrap(
-        await db
-          .from('trusted_devices')
-          .update({
-            admin_hash: await hash(session),
-            admin_until: new Date(Date.now() + 1800000).toISOString(),
-          })
-          .eq('id', device.id),
-      )
-      return { session }
-    }
-    if (!['config', 'verify', 'upload'].includes(action)) {
-      const session = req.headers.get('x-admin')
+        check(invite, 'Invalid or expired setup code.', 403)
+      } else await station('manage')
+      const salt = randomSecret()
+      expected = await passwordDigest(d.password, salt)
+      const { error } = await db
+        .from('booth_admin')
+        .insert({ id: 1, salt, digest: expected })
+      check(!error, 'Password setup failed. Refresh and try again.', 409)
+    } else {
       check(
-        session &&
-          validToken(session) &&
-          Date.parse(device.admin_until) > Date.now() &&
-          device.admin_hash === (await hash(session)),
-        'Unlock management again.',
+        !d.setup &&
+          sameDigest(
+            await passwordDigest(d.password, record.salt),
+            record.digest,
+          ),
+        'Incorrect administrator password.',
         403,
       )
     }
-    if (['frame', 'settings', 'upload'].includes(action))
-      await limit('upload-' + device.id, 30)
+    const secret = randomSecret()
+    check(
+      unwrap(
+        await db.rpc('kkc_start_admin', {
+          expected,
+          session_hash: await hash(secret),
+        }),
+      ),
+      'Password changed. Unlock again.',
+      403,
+    )
+    return { session: secret }
+  }
+  if (
+    action === 'upload' ||
+    action === 'verify' ||
+    (action === 'config' && !session)
+  ) {
+    const deviceId = await station('upload')
+    if (action === 'upload') await limit('upload-' + deviceId, 60)
+  } else if (action !== 'public') {
+    const locked = 'Unlock management again.'
+    check(session && validToken(session), locked, 403)
+    const session_hash = await hash(session)
+    const sessions = db.from('admin_sessions')
+    if (action === 'adminLock') {
+      unwrap(await sessions.delete().eq('token_hash', session_hash))
+      return { ok: true }
+    }
+    // Background refresh must never keep an unattended device unlocked.
+    const passive = action === 'config' || action === 'adminCheck'
+    const active = unwrap(
+      await (
+        passive
+          ? sessions.select('last_active')
+          : sessions.update({ last_active: now() }).select('last_active')
+      )
+        .eq('token_hash', session_hash)
+        .gt('last_active', new Date(Date.now() - 900000).toISOString()),
+    )
+    check(active.length === 1, locked, 403)
+    if (action === 'adminCheck' || action === 'adminTouch') return { ok: true }
+    if (action === 'changePassword') {
+      await loginLimit()
+      validatePassword(d.current)
+      validatePassword(d.password)
+      const record = unwrap(
+        await db.from('booth_admin').select('salt,digest').eq('id', 1).single(),
+      )
+      check(
+        sameDigest(await passwordDigest(d.current, record.salt), record.digest),
+        'Incorrect administrator password.',
+        403,
+      )
+      check(d.current !== d.password, 'Choose a different password.')
+      const salt = randomSecret()
+      check(
+        unwrap(
+          await db.rpc('kkc_change_password', {
+            session_hash,
+            expected: record.digest,
+            new_salt: salt,
+            new_digest: await passwordDigest(d.password, salt),
+          }),
+        ),
+        locked,
+        403,
+      )
+      return { ok: true }
+    }
+    if (action === 'devices') {
+      const devices = unwrap(
+        await db
+          .from('trusted_devices')
+          .select('id,device_name,last_used_at,expires_at')
+          .eq('is_active', true)
+          .gt('expires_at', now())
+          .order('created_at', { ascending: false }),
+      )
+      return { devices }
+    }
+    if (action === 'invite') {
+      await limit('invites-' + session_hash, 6)
+      check(
+        typeof d.name === 'string' &&
+          d.name.trim().length > 0 &&
+          d.name.length <= 80,
+      )
+      const code = randomSecret()
+      unwrap(
+        await db
+          .from('station_invites')
+          .insert({ device_name: d.name.trim(), code_hash: await hash(code) }),
+      )
+      return { code }
+    }
+    if (action === 'revoke') {
+      check(validId(d.id))
+      unwrap(
+        await db
+          .from('trusted_devices')
+          .update({ is_active: false })
+          .eq('id', d.id),
+      )
+      return { ok: true }
+    }
+    if (['frame', 'settings'].includes(action))
+      await limit('changes-' + session_hash, 30)
   }
   if (action === 'verify') return { ok: true }
   if (action === 'config' || action === 'public') {
     if (action === 'public') await limit('frames-' + (await hash(ip)), 60)
+    const revision = unwrap(
+      await db.from('booth_revision').select('version').eq('id', 1).single(),
+    ).version
+    if (!d.after && d.revision === revision) return { unchanged: true }
     const config = unwrap(
       await db.from('settings').select('*').eq('id', 1).maybeSingle(),
     )
     const settings = { ...config?.additional_settings }
+    eventSettings(settings)
     if (action === 'public') {
-      delete settings.device
       delete settings.limit
     }
     let query = db.from('frames').select('*').order('id').limit(100)
@@ -342,6 +521,7 @@ async function handle(req: Request) {
       frames.push({
         id: f.id,
         name: f.name,
+        storageBytes: f.file_size,
         width: f.width,
         height: f.height,
         layout: f.layout_type,
@@ -360,6 +540,7 @@ async function handle(req: Request) {
       })
     }
     return {
+      revision,
       settings,
       frames,
       next: page.length === 100 ? page.at(-1)?.id : null,
@@ -370,6 +551,7 @@ async function handle(req: Request) {
     }
   }
   if (action === 'settings') {
+    eventSettings(d)
     check(
       typeof d.event === 'string' &&
         d.event.length <= 100 &&
@@ -380,8 +562,14 @@ async function handle(req: Request) {
         Number.isInteger(d.limit) &&
         d.limit > 0 &&
         d.limit <= 100000 &&
+        Number.isFinite(d.quality) &&
+        d.quality >= 0.6 &&
+        d.quality <= 1 &&
+        Number.isInteger(d.days) &&
+        d.days >= 1 &&
+        d.days <= 365 &&
         [
-          'saveRaw',
+          'upload',
           'uploadRaw',
           'saveFramed',
           'downloadRaw',
@@ -424,7 +612,7 @@ async function handle(req: Request) {
         capture_delay: d.delay,
         default_frame_id: ref,
         default_layout: d.layout,
-        camera_preferences: { device: d.device, resolution: d.resolution },
+        camera_preferences: {},
         mirror_mode: d.mirror,
         shutter_sound_enabled: d.shutter,
         countdown_sound_enabled: d.beep,
@@ -453,11 +641,44 @@ async function handle(req: Request) {
       unwrap(await db.storage.from('assets').remove(obsolete))
     return { ok: true }
   }
+  if (action === 'exportFiles') {
+    check(
+      Array.isArray(d.ids) &&
+        d.ids.length > 0 &&
+        d.ids.length <= 16 &&
+        d.ids.every(validId),
+    )
+    const rows = unwrap(
+      await db.from('photos').select('id,storage_path').in('id', d.ids),
+    )
+    check(
+      rows.length === d.ids.length,
+      'An image is no longer available. Refresh the gallery.',
+      404,
+    )
+    const paths = rows.map((p) => p.storage_path)
+    const signed = unwrap(
+      await db.storage.from('photos').createSignedUrls(paths, 180),
+    )
+    const urls = Object.fromEntries(
+      signed.map((item) => [item.path, item.signedUrl]),
+    )
+    check(
+      paths.every((path) => urls[path]),
+      'Could not prepare the selected photos.',
+      404,
+    )
+    return {
+      files: Object.fromEntries(
+        rows.map((row) => [row.id, urls[row.storage_path]]),
+      ),
+    }
+  }
   if (action === 'gallery') {
     let query = db
       .from('photos')
       .select(
-        'id,frame_name,frame_id,file_size,thumbnail_size,captures,capture_bytes,width,height,created_at,download_expires_at,is_original,guest_download,capture_group,capture_index,photo_sessions!inner(photo_count)',
+        'id,photo_type,session_id,source_frame_id,frame_name,frame_id,file_size,thumbnail_size,captures,capture_bytes,width,height,created_at,download_expires_at,is_original,guest_download,capture_group,capture_index,photo_sessions!inner(photo_count)',
       )
       .order('id')
       .limit(200)
@@ -471,11 +692,12 @@ async function handle(req: Request) {
         id: p.id,
         name: p.frame_name,
         original: p.is_original,
-        session: p.capture_group || p.id,
+        photoType: p.photo_type,
+        session: p.capture_group || p.session_id,
         index: p.capture_index,
         shareable: p.guest_download,
-        frameId: p.frame_id,
-        count: [p.photo_sessions].flat()[0].photo_count,
+        frameId: p.source_frame_id || p.frame_id,
+        count: p.is_original ? 1 : [p.photo_sessions].flat()[0].photo_count,
         size: p.file_size,
         thumbSize: p.thumbnail_size,
         captureCount: p.captures.length,
@@ -609,20 +831,64 @@ async function handle(req: Request) {
     return { expires: deadline }
   }
   if (action === 'delete') {
-    unwrap(
-      await db.storage
+    const row = unwrap(
+      await db
         .from('photos')
-        .remove([
-          id + '/final.jpg',
-          id + '/original.png',
-          id + '/thumbnail.jpg',
-          ...Array.from(
-            { length: 16 },
-            (_, i) => id + '/capture-' + i + '.jpg',
-          ),
-        ]),
+        .select('storage_path,thumbnail_path,captures')
+        .eq('id', id)
+        .maybeSingle(),
     )
-    unwrap(await db.from('photo_sessions').delete().eq('id', id))
+    if (row) {
+      const paths = [
+        row.storage_path,
+        row.thumbnail_path,
+        ...row.captures.map((c: { path: string }) => c.path),
+      ]
+      unwrap(await db.storage.from('photos').remove(paths))
+      unwrap(await db.from('photos').delete().eq('id', id))
+    } else {
+      // Explicit cancellation of a partial upload. Never touch siblings.
+      const partial = unwrap(
+        await db
+          .from('photo_uploads')
+          .select('group_id,lease_until,amount')
+          .eq('id', id)
+          .maybeSingle(),
+      )
+      if (partial?.amount) {
+        check(
+          !partial.lease_until || Date.parse(partial.lease_until) <= Date.now(),
+          'Upload is still in progress. Please retry.',
+          409,
+        )
+        const cancelled = unwrap(
+          await db
+            .from('photo_uploads')
+            .update({ deleted: true })
+            .eq('id', id)
+            .or('lease_until.is.null,lease_until.lt.' + now())
+            .select('id'),
+        )
+        check(
+          cancelled.length === 1,
+          'Upload status changed. Refresh and retry.',
+          409,
+        )
+        const paths = ['raw', 'framed'].flatMap((kind) =>
+          ['.jpg', '.png', '.thumb.jpg'].map(
+            (ext) => kind + '/' + partial.group_id + '/' + id + ext,
+          ),
+        )
+        unwrap(await db.storage.from('photos').remove(paths))
+        unwrap(
+          await db
+            .from('photo_uploads')
+            .update({ amount: 0 })
+            .eq('id', id)
+            .eq('deleted', true),
+        )
+      }
+    }
     return { ok: true }
   }
   if (action === 'upload') {
@@ -651,6 +917,14 @@ async function handle(req: Request) {
       return { expires: existing.download_expires_at }
     }
     const original = d.original === true
+    const group = d.session ?? id
+    const photoType = original ? 'raw' : 'framed'
+    check(
+      validId(group) &&
+        (original || group === id) &&
+        (!d.photoType || d.photoType === photoType),
+      'Invalid session or photo type.',
+    )
     check(
       !original ||
         (d.count === 1 &&
@@ -665,7 +939,8 @@ async function handle(req: Request) {
       'Raw Photo requires an original.',
     )
     const { file, width, height } = await image(form, 'photo', [
-      original ? 'image/png' : 'image/jpeg',
+      'image/jpeg',
+      ...(original ? ['image/png'] : []),
     ])
     const thumbInfo = await image(form, 'thumb', ['image/jpeg'], 1000000)
     const thumb = thumbInfo.file
@@ -703,7 +978,7 @@ async function handle(req: Request) {
       409,
     )
     check(
-      !original || policy?.additional_settings?.uploadRaw === true,
+      !original || policy?.additional_settings?.uploadRaw !== false,
       'Raw uploads are disabled. Sync Settings first.',
       409,
     )
@@ -715,15 +990,17 @@ async function handle(req: Request) {
     const deadline = expires(policy?.qr_expiration_days || 7)
     const created_at = new Date(d.created).toISOString()
     const reserved = unwrap(
-      await db.rpc('kkc_reserve', {
-        sid: id,
+      await db.rpc('kkc_reserve_photo', {
+        pid: id,
+        group_id_in: group,
         frame: frame_id,
-        count_shots: d.count,
+        count_shots: original ? d.index + 1 : d.count,
         taken: created_at,
-        digest,
-        amount: file.size + thumb.size + capture_bytes,
+        digest_in: digest,
+        amount_in: file.size + thumb.size + capture_bytes,
       }),
     )
+    check(reserved !== 'deleted', 'Photo was deleted by an administrator.', 410)
     check(
       reserved !== 'full',
       'Cloud storage budget reached. Your photo is still saved locally.',
@@ -734,8 +1011,10 @@ async function handle(req: Request) {
       'Session already reserved. Retry in a moment.',
       409,
     )
-    const storage_path = id + (original ? '/original.png' : '/final.jpg'),
-      thumbnail_path = id + '/thumbnail.jpg'
+    const prefix = photoType + '/' + group + '/' + id
+    const ext = file.type === 'image/png' ? '.png' : '.jpg'
+    const storage_path = prefix + ext,
+      thumbnail_path = prefix + '.thumb.jpg'
     try {
       await store('photos', storage_path, file)
       await store('photos', thumbnail_path, thumb)
@@ -744,15 +1023,17 @@ async function handle(req: Request) {
       unwrap(
         await db.from('photos').insert({
           id,
-          session_id: id,
+          session_id: group,
+          photo_type: photoType,
+          source_frame_id: d.frameId,
           frame_id,
           frame_name: d.name,
           storage_path,
           thumbnail_path,
-          file_name: 'KKC-' + id + (original ? '.png' : '.jpg'),
+          file_name: 'KKC-' + id + ext,
           is_original: original,
           guest_download,
-          capture_group: original ? d.session : id,
+          capture_group: group,
           capture_index: original ? d.index : null,
           file_size: file.size,
           thumbnail_size: thumb.size,
@@ -773,11 +1054,10 @@ async function handle(req: Request) {
     } catch (error) {
       // Retain the reserved bytes for partially written objects until retry or deletion.
       await db
-        .from('photo_sessions')
+        .from('photo_uploads')
         .update({ lease_until: null })
         .eq('id', id)
-        .eq('status', 'pending')
-        .eq('upload_hash', digest)
+        .eq('digest', digest)
       throw error
     }
     return { expires: deadline }

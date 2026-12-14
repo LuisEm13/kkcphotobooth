@@ -1,11 +1,29 @@
-import { get, put, remove, atomic, list, credential, protect } from './store'
+import {
+  settleJob,
+  get,
+  put,
+  remove,
+  atomic,
+  list,
+  credential,
+  protect,
+} from './store'
 import { defaults, isDefaultLayout } from './model'
 import { isBundled, migrateLocalFrame } from './frames'
-import { check, frameBlob } from './image'
+import { check, frameBlob, originalFile } from './image'
 const url = import.meta.env.VITE_SUPABASE_URL?.trim().replace(/\/$/, ''),
   apiKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()
 export const cloud = Boolean(url && apiKey)
 let adminToken = ''
+export const managing = () => Boolean(adminToken)
+export const localFields = [
+  'device',
+  'resolution',
+  'backup',
+  'saveRaw',
+  'printer',
+  'fullscreen',
+]
 export const setAdminToken = (value) => {
   adminToken = value
 }
@@ -17,20 +35,31 @@ export async function api(action, data = {}, files = {}, progress) {
   form.set('data', JSON.stringify(data))
   for (const [name, blob] of Object.entries(files))
     if (blob) form.set(name, blob)
-  const secret = ['public', 'redeem', 'pair'].includes(action)
-    ? ''
-    : await credential()
+  const admin =
+    adminToken &&
+    ![
+      'public',
+      'pair',
+      'redeem',
+      'verify',
+      'upload',
+      'adminUnlock',
+      'adminStatus',
+    ].includes(action)
+      ? adminToken
+      : ''
+  const needsStation =
+    action === 'upload' ||
+    action === 'verify' ||
+    (action === 'config' && !admin) ||
+    (action === 'adminUnlock' && data.setup && !data.invite)
+  const secret = needsStation ? await credential() : ''
   return new Promise((resolve, reject) => {
     const req = new XMLHttpRequest()
     req.open('POST', url + '/functions/v1/booth')
     req.setRequestHeader('apikey', apiKey)
     if (secret) req.setRequestHeader('x-device', secret)
-    if (
-      secret &&
-      adminToken &&
-      !['upload', 'config', 'verify'].includes(action)
-    )
-      req.setRequestHeader('x-admin', adminToken)
+    if (admin) req.setRequestHeader('x-admin', admin)
     req.timeout = 60000
     req.responseType = 'json'
     if (progress)
@@ -40,13 +69,15 @@ export async function api(action, data = {}, files = {}, progress) {
       if (req.status >= 200 && req.status < 300 && req.response)
         return resolve(req.response)
       if (
+        admin &&
+        admin === adminToken &&
         req.status === 403 &&
         req.response?.error === 'Unlock management again.'
       ) {
         adminToken = ''
         window.dispatchEvent(new Event('admin-lock'))
       }
-      if (req.status === 401 && secret) {
+      if (req.status === 401 && secret && !admin) {
         remove('device')
         window.dispatchEvent(new Event('revoked'))
       }
@@ -83,14 +114,16 @@ export async function blob(url) {
   if (!res.ok) throw Error('Image unavailable. Refresh and try again.')
   return res.blob()
 }
-export async function loadConfig(trusted, report) {
+export async function loadConfig(trusted, report, known) {
   const local = (await get('config')) || { settings: defaults, frames: [] }
   if (!cloud || !navigator.onLine) return local
-  if ((await list('queue')).length) {
-    if (trusted) await api('verify')
+  if (
+    (await list('queue')).some((j) =>
+      ['frame', 'removeFrame', 'settings'].includes(j.action),
+    )
+  )
     return local
-  }
-  const action = trusted ? 'config' : 'public'
+  const action = trusted || adminToken ? 'config' : 'public'
   const versions = Object.fromEntries(
     local.frames
       .filter(
@@ -99,7 +132,9 @@ export async function loadConfig(trusted, report) {
       .slice(0, 500)
       .map((f) => [f.id, f.version]),
   )
-  const result = await api(action, { versions })
+  const result = await api(action, { versions, revision: known })
+  if (result.unchanged) return null
+  let complete = true
   let after = result.next
   while (after) {
     const page = await api(action, { versions, after })
@@ -110,8 +145,8 @@ export async function loadConfig(trusted, report) {
   const settings = {
     ...defaults,
     ...result.settings,
-    device: local.settings.device ?? defaults.device,
   }
+  for (const k of localFields) settings[k] = local.settings[k] ?? defaults[k]
   for (const key of ['logo', 'background']) {
     if (result[key])
       settings[key] =
@@ -135,6 +170,7 @@ export async function loadConfig(trusted, report) {
       }
       if (f.unavailable) throw Error('Missing frame artwork.')
     } catch {
+      complete = false
       report(
         Error('Could not load ' + f.name + '. Other layouts are available.'),
       )
@@ -146,38 +182,39 @@ export async function loadConfig(trusted, report) {
     delete f.url
     frames.push(f)
   }
-  return { settings, frames }
+  return { settings, frames, revision: complete ? result.revision : null }
 }
+// Remote metadata stays in memory for this unlocked view, never in a
+// visiting administrator's IndexedDB. Local files and jobs are independent.
 export async function refreshGallery() {
-  const local = new Map((await list('photos')).map((p) => [p.id, p]))
+  const remote = []
   let after = null
   do {
     const { items } = await api('gallery', { after })
-    for (const p of items) {
-      const old = local.get(p.id)
-      if (!old || old.status === 'Uploaded')
-        await put(
-          p.id,
-          {
-            ...old,
-            ...p,
-            token:
-              Date.parse(old?.expires) === Date.parse(p.expires)
-                ? old?.token
-                : null,
-          },
-          'photos',
-        )
-      local.delete(p.id)
-    }
+    remote.push(...items)
     after = items.length === 200 ? items.at(-1).id : null
   } while (after)
-  notify()
+  return remote
 }
 export async function getFile(p, small = false) {
   const file = small ? p.thumb : await get(p.id, 'files')
   if (file) return file
   return blob((await api('file', { id: p.id, small })).url)
+}
+// Sign only the next small batch. Long exports need fresh URLs and must
+// revalidate the administrator session before each subsequent batch.
+export async function* exportFiles(items) {
+  for (let offset = 0; offset < items.length; offset += 16) {
+    const batch = items.slice(offset, offset + 16)
+    const local = await Promise.all(batch.map((p) => get(p.id, 'files')))
+    const ids = batch.filter((_, i) => !local[i]).map((p) => p.id)
+    const { files } = ids.length
+      ? await api('exportFiles', { ids })
+      : { files: {} }
+    for (const [i, p] of batch.entries()) {
+      yield [p, local[i] || (await blob(files[p.id]))]
+    }
+  }
 }
 export const progress = new Map()
 const changed = () => window.dispatchEvent(new Event('progress'))
@@ -186,37 +223,19 @@ async function processJob(job, settings) {
   if (action === 'upload') {
     const p = await get(id, 'photos')
     if (!p || p.status === 'Uploaded') return
-    if (p.original && !settings.uploadRaw)
+    if (p.original && settings.uploadRaw === false)
       throw Error(
         'Raw uploads are disabled. The original remains on this station.',
       )
-    const assets = (settings.logo?.size || 0) + (settings.background?.size || 0)
-    const frames = (await get('config'))?.frames || []
-    const artwork = frames.reduce(
-      (sum, f) => sum + (f.file?.size || 0) + (f.thumbnail?.size || 0),
-      0,
-    )
-    if (
-      (await list('photos')).reduce(
-        (n, x) =>
-          n +
-          (x.status === 'Uploaded'
-            ? x.size + x.thumbSize + (x.captureBytes || 0)
-            : 0),
-        0,
-      ) +
-        p.size +
-        p.thumbSize +
-        (p.captureBytes || 0) +
-        assets +
-        artwork >
-      settings.limit * 1e6
-    )
-      throw Error(
-        'Configured storage limit reached. Export photos and free space.',
-      )
     const { thumb, ...data } = p
-    const photo = await get(id, 'files')
+    const local = await get(id, 'files')
+    // Keep the source PNG byte-for-byte in IndexedDB. Encode only the
+    // full-resolution upload copy, without composing, cropping or filtering.
+    const photo =
+      local && p.original && p.photoType === 'raw'
+        ? await originalFile(local, 'JPEG')
+        : local
+    if (photo) data.size = photo.size
     const captures = (await get('captures:' + id, 'files')) || []
     if (!photo || !thumb || captures.length !== (p.captureCount || 0))
       throw Error('Local photo files are missing. Check the station backup.')
@@ -243,7 +262,13 @@ async function processJob(job, settings) {
       [
         'photos',
         id,
-        { ...p, error: null, status: 'Uploaded', expires: result.expires },
+        {
+          ...p,
+          cloudSize: photo.size,
+          error: null,
+          status: 'Uploaded',
+          expires: result.expires,
+        },
       ],
       ...((p.original ? !p.keepOriginal : !settings.backup)
         ? [
@@ -268,7 +293,7 @@ async function processJob(job, settings) {
     )
   } else if (action === 'settings') {
     const { logo, background, ...data } = job.settings
-    delete data.device
+    for (const k of localFields) delete data[k]
     await api(action, data, { logo, background }, (n) => {
       progress.set(id, n)
       changed()
@@ -285,45 +310,43 @@ async function processJob(job, settings) {
 }
 let working
 export function sync(force = false) {
-  if (working) return force ? working.then(() => sync(true)) : working
+  if (working) return working.then(() => sync(force))
   if (!cloud || !navigator.onLine) return Promise.resolve()
   const run = async () => {
-    if (!(await list('queue')).length || !(await credential())) return
+    const pending = await list('queue')
+    if (!pending.length) return
+    const canUpload =
+      pending.some((j) => j.action === 'upload') && !!(await credential())
+    if (!canUpload && !adminToken) return
     const settings = (await get('config'))?.settings || defaults
     const done = new Set()
     while (true) {
       const jobs = (await list('queue')).sort((a, b) => a.time - b.time)
       const job = jobs.find(
         (j) =>
-          !done.has(j.key) &&
-          (j.action === 'upload' || adminToken) &&
+          !done.has(j.revision) &&
+          (j.action === 'upload' ? canUpload : adminToken) &&
           (force ||
             (!j.next
               ? !j.deferred || settings.sync
               : settings.sync && j.next < Date.now())),
       )
       if (!job) break
-      const { key, id } = job
-      done.add(key)
+      const { id } = job
+      done.add(job.revision)
       progress.set(id, 0)
       changed()
       try {
         await processJob(job, settings)
-        if ((await get(key, 'queue'))?.revision === job.revision)
-          await remove(key, 'queue')
+        await settleJob(job)
       } catch (e) {
         const attempts = (job.attempts || 0) + 1
-        if ((await get(key, 'queue'))?.revision === job.revision)
-          await put(
-            key,
-            {
-              ...job,
-              error: e.message,
-              attempts,
-              next: Date.now() + Math.min(300000, 5000 * 2 ** attempts),
-            },
-            'queue',
-          )
+        await settleJob(job, {
+          ...job,
+          error: e.message,
+          attempts,
+          next: Date.now() + Math.min(300000, 5000 * 2 ** attempts),
+        })
         if (job.action === 'upload') {
           const p = await get(id, 'photos')
           if (p)
@@ -366,7 +389,10 @@ export function enqueue(action, id, extra = {}) {
 export async function deletePhoto(p) {
   if (working) await working
   const latest = await get(p.id, 'photos')
-  if (!latest) return
+  if (!latest) {
+    if (cloud && p.status === 'Uploaded') await api('delete', { id: p.id })
+    return
+  }
   if (cloud && latest.status !== 'Local only') {
     await atomic([
       ['queue', 'upload:' + p.id],

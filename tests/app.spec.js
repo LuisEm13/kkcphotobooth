@@ -171,12 +171,13 @@ test('capture, retake, download, gallery, print and export', async ({
   const contents = await JSZip.loadAsync(
     await readFile(await (await zip).path()),
   )
-  expect(contents.file(/^originals\/.*\.png$/)).toHaveLength(2)
+  expect(contents.file(/^Raw Photos\/.*\.png$/)).toHaveLength(2)
   expect(contents.file(/\.jpg$/)).toHaveLength(1)
-  const stored = await contents
-    .file(/^originals\/.*-1\.png$/)[0]
-    .async('nodebuffer')
-  expect(stored.equals(originalBytes)).toBe(true)
+  const stored = await Promise.all(
+    contents.file(/^Raw Photos\/.*\.png$/).map((f) => f.async('nodebuffer')),
+  )
+  expect(stored.some((file) => file.equals(originalBytes))).toBe(true)
+  expect(contents.file(/^Framed Photos\/.*\.jpg$/)).toHaveLength(1)
   page.on('dialog', (d) => d.accept())
   await button(page, 'Delete selected').click()
   await expect(page.getByText('No photos to show.')).toBeVisible()
@@ -189,9 +190,7 @@ test('raw retention and guest permissions are independent of framed output', asy
   await expect(page.getByText(/station is ready/)).toBeVisible()
   await page.goto('/settings')
   await unlock(page)
-  await expect(
-    page.getByLabel('Upload raw photos to Supabase'),
-  ).not.toBeChecked()
+  await expect(page.getByLabel('Upload raw photos to Supabase')).toBeChecked()
   await expect(page.getByLabel('Save raw photos locally')).toBeChecked()
   await page.getByLabel('Countdown (seconds)').fill('1')
   await page
@@ -483,7 +482,8 @@ test('simulated cloud pairs, queues offline, resumes once, and renders a QR down
       token = data.token
       expect(req.headers().apikey).toBe('sb_publishable_test')
       expect(form.get('capture0')).toBeNull()
-      expect(form.get('photo').type).toBe('image/png')
+      expect(form.get('photo').type).toBe('image/jpeg')
+      expect(data.photoType).toBe('raw')
       expect(data.original).toBe(true)
       expect(form.get('thumb').size).toBeLessThan(1000000)
       json = { expires }
@@ -509,6 +509,7 @@ test('simulated cloud pairs, queues offline, resumes once, and renders a QR down
   expect(uploads).toBe(1)
   await page.goto(origin + '/gallery')
   await unlock(page)
+  await button(page, 'Export').click()
   const exportButton = button(page, 'Download All Photos · ZIP')
   await expect(exportButton).toBeEnabled()
   // Load the on-demand ZIP module on the dev server before disconnecting.
@@ -517,12 +518,13 @@ test('simulated cloud pairs, queues offline, resumes once, and renders a QR down
   await warm
   await context.setOffline(true)
   await unlock(page)
+  await button(page, 'Export').click()
   const exportEvent = page.waitForEvent('download')
   await exportButton.click()
   const zip = await JSZip.loadAsync(
     await readFile(await (await exportEvent).path()),
   )
-  expect(zip.file(/^originals\/.+\.png$/)).toHaveLength(1)
+  expect(zip.file(/^Raw Photos\/.+\.png$/)).toHaveLength(1)
   await context.setOffline(false)
   await page.setViewportSize({ width: 375, height: 812 })
   await page.goto(origin + '/download/share#' + token)

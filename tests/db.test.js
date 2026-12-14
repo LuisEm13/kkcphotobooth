@@ -85,6 +85,53 @@ test('migration executes in PostgreSQL with simulated storage schema, denies pub
       db.query('update frames set id=$1', [rawPhoto.id]),
       /kkc_reserved_raw/,
     )
+    // Verify the real incremental upgrade on the previous schema. Originals
+    // had independent session row IDs even when part of a framed session.
+    const framedId = crypto.randomUUID(),
+      soloRaw = crypto.randomUUID()
+    const legacyPhotos = [
+      [framedId, framedId, false, 'framed'],
+      [crypto.randomUUID(), framedId, true, 'raw'],
+      [crypto.randomUUID(), soloRaw, true, 'raw'],
+      [crypto.randomUUID(), null, false, null],
+    ]
+    const paths = []
+    for (const [photoId, group, raw] of legacyPhotos) {
+      const digest = token(),
+        path = photoId + (raw ? '/original.png' : '/final.jpg')
+      paths.push(path)
+      await db.query('select kkc_reserve($1,null,1,now(),$2,110)', [
+        photoId,
+        digest,
+      ])
+      await db.query(
+        `insert into photos(id,session_id,frame_name,storage_path,thumbnail_path,file_name,file_size,thumbnail_size,width,height,download_token_hash,download_expires_at,is_original,capture_group,capture_index)
+      values($1,$1,'Legacy',$2,$3,'kept',100,10,640,480,$4,now()+interval '1 day',$5,$6,$7)`,
+        [
+          photoId,
+          path,
+          photoId + '/thumbnail.jpg',
+          digest,
+          raw,
+          group,
+          raw ? 0 : null,
+        ],
+      )
+    }
+    const migration = await readFile(
+      'supabase/migrations/202612140005_remote_gallery.sql',
+      'utf8',
+    )
+    await db.exec(migration)
+    await db.exec(migration)
+    const upgraded = (await db.query('select * from photos')).rows
+    assert.equal(upgraded.length, 4)
+    for (const [i, [photoId, group, , kind]] of legacyPhotos.entries()) {
+      const row = upgraded.find((p) => p.id === photoId)
+      assert.equal(row.photo_type, kind)
+      assert.equal(row.storage_path, paths[i])
+      assert.equal(row.session_id, group || photoId)
+    }
     const invite = await hash(token()),
       credential = await hash(token())
     await db.query(
@@ -191,8 +238,115 @@ test('copy-paste setup is repeatable, protects buckets and handles interrupted s
     await db.exec(setup)
     assert.equal(await count('select * from photos'), 1)
     assert.equal(await count('select * from frames'), 0)
+    assert.equal(
+      (await db.query('select photo_type from photos')).rows[0].photo_type,
+      null,
+    )
     await db.exec('delete from photo_sessions')
     assert.equal(await count('select * from photos'), 0)
+  } finally {
+    await db.close()
+  }
+})
+
+test('remote gallery shares a session, commits one reservation per photo and deletes independently', async () => {
+  const db = new PGlite()
+  try {
+    await db.exec(`create role anon;create role authenticated;create role service_role bypassrls;create schema storage;
+ create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);
+ create table storage.objects(bucket_id text);alter table storage.objects enable row level security;`)
+    const setup = await readFile('supabase/setup.sql', 'utf8')
+    await db.exec(setup)
+    await db.exec('set role anon')
+    for (const table of ['admin_sessions', 'photo_uploads', 'booth_revision'])
+      await assert.rejects(
+        db.exec('select * from ' + table),
+        /permission denied/,
+      )
+    await assert.rejects(
+      db.exec("select kkc_start_admin('one','two')"),
+      /permission denied/,
+    )
+    await db.exec('set role service_role')
+    const old = token(),
+      next = token(),
+      a = token(),
+      b = token()
+    const scalar = async (sql, args = []) =>
+      (await db.query(sql, args)).rows[0].v
+    await db.query('insert into booth_admin values(1,$1,$2)', [token(), old])
+    for (const session of [a, b])
+      assert.ok(await scalar('select kkc_start_admin($1,$2) v', [old, session]))
+    assert.equal(await scalar('select count(*)::int v from admin_sessions'), 2)
+    await db.query(
+      "update admin_sessions set last_active=now()-interval '16 minutes' where token_hash=$1",
+      [a],
+    )
+    const rotate = (session) =>
+      scalar('select kkc_change_password($1,$2,$3,$4) v', [
+        old,
+        token(),
+        next,
+        session,
+      ])
+    assert.equal(await rotate(a), false)
+    assert.equal(await rotate(b), true)
+    assert.equal(await scalar('select count(*)::int v from admin_sessions'), 0)
+    assert.equal(
+      await scalar('select kkc_start_admin($1,$2) v', [old, a]),
+      false,
+    )
+    const revision = await scalar('select version v from booth_revision')
+    await db.exec('insert into settings(id) values(1)')
+    assert.notEqual(
+      await scalar('select version v from booth_revision'),
+      revision,
+    )
+    const group = crypto.randomUUID()
+    const reserve = (id, digest) =>
+      scalar('select kkc_reserve_photo($1,$2,null,3,now(),$3,5100) v', [
+        id,
+        group,
+        digest,
+      ])
+    const originals = []
+    for (const index of [2, 0, null, 1]) {
+      const id = index === null ? group : crypto.randomUUID(),
+        digest = token()
+      if (index !== null) originals.push(id)
+      assert.equal(await reserve(id, digest), 'reserved')
+      assert.equal(await reserve(id, digest), 'busy')
+      await db.query(
+        `insert into photos(id,session_id,capture_group,frame_name,storage_path,thumbnail_path,file_name,file_size,thumbnail_size,width,height,download_token_hash,download_expires_at,photo_type,is_original,capture_index)
+ values($1,$2,$2,'Event',$3,$4,'test.jpg',5000,100,1200,1800,$5,now()+interval '1 day',$6,$7,$8)`,
+        [
+          id,
+          group,
+          id + '.jpg',
+          id + 'thumb.jpg',
+          digest,
+          index === null ? 'framed' : 'raw',
+          index !== null,
+          index,
+        ],
+      )
+      assert.equal(await reserve(id, digest), 'completed')
+    }
+    const count = () =>
+      scalar('select count(*)::int v from photos where session_id=$1', [group])
+    assert.equal(await count(), 4)
+    await db.query('delete from photos where id=$1', [originals[0]])
+    assert.equal(await count(), 3)
+    assert.equal(await reserve(originals[0], token()), 'deleted')
+    await db.query('delete from photos where id=$1', [group])
+    assert.equal(await count(), 2)
+    assert.equal(
+      await scalar("select count(*)::int v from photos where photo_type='raw'"),
+      2,
+    )
+    await db.exec('reset role')
+    await db.exec(setup)
+    assert.equal(await count(), 2)
   } finally {
     await db.close()
   }

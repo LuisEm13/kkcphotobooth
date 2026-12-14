@@ -24,7 +24,8 @@ const customFrames = read('202612140003_custom_frames').replace(
   /^begin;|commit;$/g,
   '',
 )
-const rawAdmin = read('202612140004_raw_admin').replace(/^begin;/, '')
+const rawAdmin = read('202612140004_raw_admin').replace(/^begin;|commit;$/g, '')
+const remote = read('202612140005_remote_gallery').replace(/^begin;/, '')
 writeFileSync(
   'supabase/setup.sql',
   `-- KKC Photo Booth | Dedicated Supabase project only
@@ -34,5 +35,6 @@ ${base}
 ${upgrade}
 ${customFrames}
 ${rawAdmin}
+${remote}
 `,
 )

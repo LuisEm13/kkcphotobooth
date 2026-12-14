@@ -97,7 +97,7 @@ export const defaults = {
   quality: 0.92,
   backup: true,
   saveRaw: true,
-  uploadRaw: false,
+  uploadRaw: true,
   saveFramed: true,
   downloadRaw: true,
   downloadFramed: true,

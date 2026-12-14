@@ -153,7 +153,8 @@ test('cloud PNGs merge with layouts, reuse cached artwork and fall back when rem
         expires: new Date(Date.now() + 60000).toISOString(),
       }
     if (action === 'frame') {
-      expect(req.headers()['x-device']).toBe('d'.repeat(64))
+      expect(req.headers()['x-device']).toBeUndefined()
+      expect(req.headers()['x-admin']).toBe('a'.repeat(64))
       expect(data.id).not.toBe(layoutId)
       files.set(data.id, Buffer.from(await form.get('file').arrayBuffer()))
       records.set(data.id, data)

@@ -12,17 +12,19 @@ import {
   api,
   cloud,
   loadConfig,
+  managing,
   notify,
   pair,
   sync,
   enqueue,
 } from './lib/cloud'
+import { useLocation } from 'react-router-dom'
 import { defaults, isDefaultLayout, preferredFrame } from './lib/model'
 import { catalog, migrateLocalFrame } from './lib/frames'
 const Context = createContext(null)
 export const useBooth = () => useContext(Context)
 export function Provider({ children }) {
-  const [{ settings: s, frames: configuredFrames }, setConfig] = useState({
+  const [config, setConfig] = useState({
     settings: defaults,
     frames: [],
   })
@@ -35,6 +37,52 @@ export function Provider({ children }) {
   const report = useCallback((e) => tell(explain(e)), [])
   const [draft, setDraft] = useState(null)
   const revision = useRef(0)
+  const applied = useRef(null)
+  const refreshing = useRef(false)
+  const { pathname } = useLocation()
+  const [snapshot, pin] = useState(null)
+  const sessionActive = draft && ['/preview', '/photobooth'].includes(pathname)
+  const { settings: s, frames: configuredFrames } =
+    sessionActive && snapshot ? snapshot : config
+  const refreshConfig = useCallback(
+    async (force = false) => {
+      if (
+        !cloud ||
+        !navigator.onLine ||
+        location.pathname.startsWith('/download/')
+      )
+        return
+      if (refreshing.current && !force) return
+      const start = ++revision.current
+      refreshing.current = true
+      try {
+        const privateConfig = managing() || !!(await credential())
+        const known =
+          !force && applied.current?.privateConfig === privateConfig
+            ? applied.current.revision
+            : undefined
+        const remote = await loadConfig(privateConfig, report, known)
+        if (
+          !remote ||
+          start !== revision.current ||
+          (await list('queue')).some((j) =>
+            ['frame', 'removeFrame', 'settings'].includes(j.action),
+          )
+        )
+          return
+        if (start !== revision.current) return
+        const next = { ...remote, privateConfig }
+        await put('config', next)
+        if (start === revision.current) {
+          applied.current = { privateConfig, revision: remote.revision }
+          setConfig(next)
+        }
+      } finally {
+        if (start === revision.current) refreshing.current = false
+      }
+    },
+    [report],
+  )
   const frames = useMemo(() => catalog(configuredFrames), [configuredFrames])
   useEffect(() => {
     let allowed = false
@@ -49,7 +97,11 @@ export function Provider({ children }) {
     }
     const check = () => {
       setOnline(navigator.onLine)
-      if (navigator.onLine && allowed) sync().catch(report)
+      if (navigator.onLine)
+        refreshConfig()
+          .catch(report)
+          .then(() => sync())
+          .catch(report)
     }
     const fullscreen = () => setFull(!!document.fullscreenElement)
     const setupCode = () => location.hash.match(/^#setup=([a-f0-9]{64})$/)?.[1]
@@ -81,12 +133,13 @@ export function Provider({ children }) {
     }
     Object.entries(events).forEach(([k, v]) => window.addEventListener(k, v))
     const timer = setInterval(async () => {
-      if (allowed && cloud) {
+      if (cloud && navigator.onLine) {
         try {
-          if (!(await credential())) {
+          if (allowed && !(await credential())) {
             revoked()
             return
           }
+          if (!document.hidden) await refreshConfig().catch(report)
           await sync()
         } catch (e) {
           report(e)
@@ -123,7 +176,11 @@ export function Provider({ children }) {
         })
       const id = sessionStorage.getItem('session')
       if (id) setDraft((await get(id, 'drafts')) || null)
-      const startRevision = revision.current
+      if (id && config)
+        pin({
+          settings: { ...defaults, ...config.settings },
+          frames: config.frames.map(migrateLocalFrame),
+        })
       setReady(true)
       update()
       if (
@@ -131,14 +188,7 @@ export function Provider({ children }) {
         navigator.onLine &&
         !location.pathname.startsWith('/download/')
       ) {
-        const remote = await loadConfig(allowed, report)
-        if (
-          !(await list('queue')).length &&
-          revision.current === startRevision
-        ) {
-          setConfig(remote)
-          await put('config', remote)
-        }
+        await refreshConfig(true).catch(report)
         if (allowed) sync().catch(report)
       }
     }
@@ -151,14 +201,15 @@ export function Provider({ children }) {
         window.removeEventListener(k, v),
       )
     }
-  }, [report])
+  }, [report, refreshConfig])
   useEffect(() => {
     if (!notice) return
     const t = setTimeout(() => tell(''), 7000)
     return () => clearTimeout(t)
   }, [notice])
   const save = async (settings, next = frames, updates = [], deleted = []) => {
-    if (!trusted) throw Error('Station setup required.')
+    if (cloud ? !managing() && !(trusted && !online) : !trusted)
+      throw Error('Unlock management again.')
     if (
       updates.some((f) => isDefaultLayout(f.id)) ||
       deleted.some(isDefaultLayout)
@@ -175,6 +226,8 @@ export function Provider({ children }) {
       frames: next.filter((f) => !isDefaultLayout(f.id)),
     }
     revision.current++
+    applied.current = null
+    refreshing.current = false
     const entries = [['app', 'config', config]]
     if (cloud) {
       for (const frame of updates)
@@ -195,6 +248,7 @@ export function Provider({ children }) {
   const change = useCallback(
     (d, { requireStorage, alreadySaved } = {}) => {
       if (requireStorage) return put(d.id, d, 'drafts').then(() => setDraft(d))
+      if (!d || d.id !== draft?.id) pin(d ? config : null)
       setDraft(d)
       if (!d) {
         sessionStorage.removeItem('session')
@@ -203,7 +257,7 @@ export function Provider({ children }) {
       sessionStorage.setItem('session', d.id)
       if (!alreadySaved) return put(d.id, d, 'drafts').catch(report)
     },
-    [report],
+    [report, config, draft?.id],
   )
   const fullscreen = () => {
     try {
@@ -224,6 +278,8 @@ export function Provider({ children }) {
         frames,
         enabled,
         preferred,
+        refreshConfig,
+        nextConfig: config,
         trusted,
         online,
         save,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useMemo, useRef } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import {
   Camera,
@@ -10,16 +10,18 @@ import {
   Download,
   Trash2,
   RefreshCw,
+  SlidersHorizontal,
   Link2,
   Check,
 } from 'lucide-react'
 import { useBooth } from '../context'
 import { Field, useURL } from '../components/UI'
-import { list, get, put, remove, atomic } from '../lib/store'
+import { fileKeys, list, get, put, remove, atomic } from '../lib/store'
 import {
   api,
   cloud,
   getFile,
+  exportFiles,
   progress,
   blob,
   deletePhoto,
@@ -28,10 +30,19 @@ import {
   sync,
   enqueue,
 } from '../lib/cloud'
+import {
+  frameLabel,
+  photoKind,
+  photoStats,
+  mergePhotos,
+  zipPath,
+  groupName,
+} from '../lib/gallery'
 import { bytes, token } from '../lib/model'
 import { download, extension } from '../lib/image'
 import { GalleryPhoto, photoLink } from './Preview'
 import AdminGate from '../components/AdminGate'
+import Access from './Access'
 import SettingsPage from './Settings'
 import { Frames, Editor } from './Frames'
 import './manage.css'
@@ -77,7 +88,7 @@ function Activity({ jobs }) {
 export default function Management() {
   const { trusted, full, fullscreen, online, jobs } = useBooth(),
     { pathname } = useLocation()
-  if (!trusted || full)
+  if ((!cloud && !trusted) || full)
     return (
       <main className="guest stack items-center justify-center">
         <img src="/camera.svg" width="132" alt="" />
@@ -128,7 +139,10 @@ export default function Management() {
           </h2>
           <Activity jobs={jobs} />
           {pathname === '/settings' ? (
-            <SettingsPage />
+            <>
+              <SettingsPage />
+              <Access />
+            </>
           ) : pathname === '/frames' ? (
             <Frames />
           ) : pathname.startsWith('/frames/editor/') ? (
@@ -145,13 +159,13 @@ function metrics(photos, frames, s) {
   const uploaded = photos.filter((p) => p.status === 'Uploaded'),
     pending = photos.filter((p) => p.status === 'Pending Sync'),
     failed = photos.filter((p) => p.status === 'Upload Failed')
-  const photoBytes = uploaded.reduce(
-      (n, p) => n + p.size + p.thumbSize + (p.captureBytes || 0),
-      0,
-    ),
+  const { counts, storage } = photoStats(photos)
+  const photoBytes = storage.raw + storage.framed + storage.unknown,
     frameBytes = cloud
       ? frames.reduce(
-          (n, f) => n + (f.file?.size || 0) + (f.thumbnail?.size || 0),
+          (n, f) =>
+            n +
+            (f.storageBytes ?? (f.file?.size || 0) + (f.thumbnail?.size || 0)),
           0,
         )
       : 0,
@@ -166,7 +180,9 @@ function metrics(photos, frames, s) {
     summary: {
       'Total Photo Sessions': new Set(photos.map((p) => p.session || p.id))
         .size,
-      'Total Photos': photos.reduce((n, p) => n + p.count, 0),
+      'Total Photos': photos.length,
+      'Total Raw Photos': counts.raw,
+      'Total Framed Photos': counts.framed,
       'Available Frames': frames.filter((f) => f.active).length,
       'Successful Uploads': uploaded.length,
       'Pending Uploads': pending.length,
@@ -175,8 +191,11 @@ function metrics(photos, frames, s) {
       'Estimated Remaining Storage': bytes(left),
     },
     detail: {
-      'Photo storage': bytes(photoBytes),
-      'Frame storage': bytes(frameBytes),
+      'Raw photo storage': bytes(storage.raw),
+      'Framed photo storage': bytes(storage.framed),
+      'Unclassified storage': bytes(storage.unknown),
+      'Custom frame storage': bytes(frameBytes),
+      'Total estimated storage': bytes(total),
       'Asset storage': bytes(assetBytes),
       'Remaining capacity': bytes(left),
       'Stored photos': uploaded.length,
@@ -189,11 +208,18 @@ function metrics(photos, frames, s) {
 function Library({ page }) {
   const { frames, s, report, jobs, online, tell, change } = useBooth(),
     nav = useNavigate()
-  const [photos, set] = useState([]),
+  const [local, set] = useState([]),
+    [remote, setRemote] = useState([]),
+    [missing, setMissing] = useState(new Map()),
+    [loading, loadRemote] = useState(false),
     [drafts, setDrafts] = useState([]),
     [busy, work] = useState(''),
     [camera, status] = useState('Checking…'),
     [refresh, update] = useState(0)
+  const photos = useMemo(
+    () => mergePhotos(local, remote, missing),
+    [local, remote, missing],
+  )
   useEffect(() => {
     const read = async () => {
       set((await list('photos')).sort((a, b) => b.created - a.created))
@@ -204,7 +230,30 @@ function Library({ page }) {
     const load = () => read().catch(report)
     load()
     window.addEventListener('booth-data', load)
-    if (cloud && online) refreshGallery().catch(report)
+    let active = true
+    if (cloud && online) {
+      loadRemote(true)
+      list('photos')
+        .then(async (prior) => {
+          const rows = await refreshGallery()
+          const present = new Set(rows.map((p) => p.id))
+          const keys = await fileKeys()
+          if (active) {
+            setMissing(
+              new Map(
+                prior
+                  .filter((p) => p.status === 'Uploaded' && !present.has(p.id))
+                  .map((p) => [p.id, keys.has(p.id)]),
+              ),
+            )
+            setRemote(rows)
+          }
+        })
+        .catch(report)
+        .finally(() => {
+          if (active) loadRemote(false)
+        })
+    }
     navigator.mediaDevices
       ?.enumerateDevices()
       .then((d) =>
@@ -213,12 +262,15 @@ function Library({ page }) {
         ),
       )
       .catch(() => status('Check permissions'))
-    return () => window.removeEventListener('booth-data', load)
+    return () => {
+      active = false
+      window.removeEventListener('booth-data', load)
+    }
   }, [report, online, refresh])
   const { total, capacity, summary, detail } = metrics(photos, frames, s)
   const gallery = page === '/gallery',
     storage = page === '/storage',
-    percent = Math.round((100 * total) / capacity)
+    percent = Math.floor((100 * total) / capacity)
   async function bulk(items, action) {
     if (!items.length || busy) return
     try {
@@ -227,36 +279,32 @@ function Library({ page }) {
           !confirm(
             'Delete ' +
               items.length +
-              ' photo(s) from the station and cloud? This cannot be undone.',
+              ' photo(s) from this browser and cloud storage? Backups on other devices are unaffected. This cannot be undone.',
           )
         )
           return
         if (
-          items.some((p) => p.status !== 'Uploaded') &&
+          items.some((p) => !['Uploaded', 'Local backup'].includes(p.status)) &&
           !confirm(
             'This selection contains unsynchronized photos. Permanently delete those local copies too?',
           )
         )
           return
         work('Deleting…')
-        for (const p of items) await deletePhoto(p)
+        for (const p of items) {
+          await deletePhoto(p)
+          setRemote((rows) => rows.filter((x) => x.id !== p.id))
+        }
         await sync(true)
+        update((n) => n + 1)
       } else {
         work('Preparing export…')
         const { default: Zip } = await import('jszip'),
           zip = new Zip()
         let i = 0
-        for (const p of items) {
+        for await (const [p, image] of exportFiles(items)) {
           work('Exporting ' + ++i + ' / ' + items.length)
-          const image = await getFile(p)
-          zip.file(
-            (p.original ? 'originals/' : '') +
-              'KKC-' +
-              (p.session || p.id) +
-              (p.original ? '-' + (p.index + 1) : '') +
-              extension(image),
-            image,
-          )
+          zip.file(zipPath(p, extension(image)), image)
           if (p.captureCount) {
             const local = await get('captures:' + p.id, 'files')
             for (let index = 0; index < p.captureCount; index++) {
@@ -309,7 +357,7 @@ function Library({ page }) {
   }
   const exportAll = (
     <button
-      disabled={!photos.length || !!busy}
+      disabled={!photos.length || !!busy || loading}
       onClick={() => bulk(photos, 'zip')}
     >
       <Download /> Download All Photos · ZIP
@@ -317,13 +365,26 @@ function Library({ page }) {
   )
   return (
     <>
-      <section className="metrics">
-        {Object.entries(storage ? detail : summary).map(([name, v]) => (
-          <div key={name}>
-            <small>{name}</small>
-            <h3>{v}</h3>
-          </div>
-        ))}
+      {loading && <p role="status">Refreshing cloud photos…</p>}
+      <section className={gallery ? 'metrics gallery-metrics' : 'metrics'}>
+        {Object.entries(storage ? detail : summary)
+          .filter(
+            ([name]) =>
+              !gallery ||
+              [
+                'Total Photos',
+                'Total Raw Photos',
+                'Total Framed Photos',
+                'Pending Uploads',
+                'Estimated Storage Used',
+              ].includes(name),
+          )
+          .map(([name, v]) => (
+            <div key={name}>
+              <small>{name}</small>
+              <h3>{v}</h3>
+            </div>
+          ))}
       </section>
       {percent >= 80 && (
         <strong className="danger">
@@ -427,14 +488,33 @@ function Library({ page }) {
       {busy && <b role="status">{busy}</b>}
       {!storage && (
         <Gallery
-          {...{ photos, bulk, busy, exportAll, gallery }}
+          {...{
+            photos,
+            bulk,
+            busy: busy || loading,
+            exportAll,
+            gallery,
+            setRemote,
+          }}
           refresh={() => update(refresh + 1)}
         />
       )}
     </>
   )
 }
-function Gallery({ photos, bulk, busy, exportAll, gallery, refresh }) {
+function Gallery({
+  photos,
+  bulk,
+  busy,
+  exportAll,
+  gallery,
+  refresh,
+  setRemote,
+}) {
+  const [tab, setTab] = useState('all')
+  const [filterOpen, showFilters] = useState(false)
+  const [exportOpen, showExports] = useState(false)
+  const { counts } = photoStats(photos)
   const [q, query] = useState(''),
     [date, day] = useState(''),
     [frame, choose] = useState(''),
@@ -445,15 +525,17 @@ function Gallery({ photos, bulk, busy, exportAll, gallery, refresh }) {
   const { report, tell, s } = useBooth()
   const items = photos.filter(
     (p) =>
+      (tab === 'all' || photoKind(p) === tab) &&
       (!date || new Date(p.created).toLocaleDateString('sv-SE') === date) &&
-      (!frame || frame === p.name) &&
+      (!frame || frame === frameLabel(p)) &&
       (p.id + ' ' + p.name + ' ' + p.status)
         .toLowerCase()
         .includes(q.toLowerCase()),
   )
   if (order === 'Oldest') items.reverse()
   if (order === 'Largest') items.sort((a, b) => b.size - a.size)
-  const chosen = photos.filter((p) => ids.includes(p.id))
+  const selected = new Set(ids)
+  const chosen = items.filter((p) => selected.has(p.id))
   const current = Math.min(page, Math.max(0, Math.ceil(items.length / 16) - 1))
   async function share(p, regenerate) {
     try {
@@ -466,7 +548,8 @@ function Gallery({ photos, bulk, busy, exportAll, gallery, refresh }) {
             days: s.days,
           })
         p = { ...p, token: code, expires }
-        await put(p.id, p, 'photos')
+        if (await get(p.id, 'photos')) await put(p.id, p, 'photos')
+        setRemote((rows) => rows.map((x) => (x.id === p.id ? p : x)))
         notify()
         view(p.id)
       } else {
@@ -486,13 +569,64 @@ function Gallery({ photos, bulk, busy, exportAll, gallery, refresh }) {
         </div>
       ) : (
         <>
-          <div className="row">
+          <div className="gallery-tabs" role="group" aria-label="Photo type">
+            {['all', 'raw', 'framed'].map((k) => (
+              <button
+                key={k}
+                aria-pressed={tab === k}
+                onClick={() => {
+                  setTab(k)
+                  go(0)
+                  select([])
+                }}
+              >
+                {k === 'all' ? 'All Photos' : groupName[k]}{' '}
+                <span>{k === 'all' ? photos.length : counts[k]}</span>
+              </button>
+            ))}
+          </div>
+          <div className="gallery-toolbar row">
+            <button
+              aria-expanded={filterOpen}
+              aria-controls="gallery-filters"
+              onClick={() => showFilters(!filterOpen)}
+            >
+              <SlidersHorizontal /> Filters
+              {q || frame || date || order !== 'Newest' ? ' •' : ''}
+            </button>
+            <button
+              onClick={() => select(ids.length ? [] : items.map((p) => p.id))}
+              disabled={!items.length}
+            >
+              {ids.length ? 'Clear selection' : 'Select all'}
+            </button>
+            <button
+              aria-expanded={exportOpen}
+              aria-controls="gallery-exports"
+              onClick={() => showExports(!exportOpen)}
+            >
+              <Download /> Export
+            </button>
+            <button
+              title="Refresh gallery"
+              aria-label="Refresh gallery"
+              onClick={refresh}
+            >
+              <RefreshCw />
+            </button>
+          </div>
+          <div
+            className="gallery-filters"
+            id="gallery-filters"
+            hidden={!filterOpen}
+          >
             <Field
               label="Search"
               placeholder="Frame, status or code"
               value={q}
               onChange={(v) => {
                 query(v)
+                select([])
                 go(0)
               }}
             />
@@ -500,16 +634,21 @@ function Gallery({ photos, bulk, busy, exportAll, gallery, refresh }) {
               type="date"
               label="Capture date"
               value={date}
-              onChange={day}
+              onChange={(v) => {
+                day(v)
+                go(0)
+                select([])
+              }}
             />
             <Field
               label="Frame"
-              options={[
-                ['', 'All frames'],
-                ...new Set(photos.map((p) => p.name)),
-              ]}
+              options={[['', 'All frames'], ...new Set(photos.map(frameLabel))]}
               value={frame}
-              onChange={choose}
+              onChange={(v) => {
+                choose(v)
+                go(0)
+                select([])
+              }}
             />
             <Field
               label="Sort"
@@ -517,54 +656,71 @@ function Gallery({ photos, bulk, busy, exportAll, gallery, refresh }) {
               onChange={sort}
               options={['Newest', 'Oldest', 'Largest']}
             />
-            <button title="Refresh gallery" onClick={refresh}>
-              <RefreshCw />
-            </button>
           </div>
-          <div className="row">
-            <button
-              onClick={() => select(ids.length ? [] : items.map((p) => p.id))}
-            >
-              {ids.length ? 'Clear selection' : 'Select all'}
-            </button>
-            <button
-              disabled={!!busy || !chosen.length}
-              onClick={() => bulk(chosen, 'zip')}
-            >
-              Download selected ({chosen.length})
-            </button>
+          {chosen.length > 0 && (
+            <div className="row">
+              <button
+                disabled={!!busy || !chosen.length}
+                onClick={() => bulk(chosen, 'zip')}
+              >
+                Download selected ({chosen.length})
+              </button>
+              {chosen.length === items.length && (
+                <span>{items.length} matching photos</span>
+              )}
+              <button
+                className="danger"
+                disabled={!!busy || !chosen.length}
+                onClick={() => bulk(chosen, 'delete')}
+              >
+                Delete selected
+              </button>
+            </div>
+          )}
+          <div
+            className="gallery-exports"
+            id="gallery-exports"
+            hidden={!exportOpen}
+          >
+            {['raw', 'framed'].map((k) => (
+              <button
+                key={k}
+                disabled={!!busy || !counts[k]}
+                onClick={() =>
+                  bulk(
+                    photos.filter((p) => photoKind(p) === k),
+                    'zip',
+                  )
+                }
+              >
+                <Download /> Download All {groupName[k]} · ZIP
+              </button>
+            ))}
             {exportAll}
-            <button
-              className="danger"
-              disabled={!!busy || !chosen.length}
-              onClick={() => bulk(chosen, 'delete')}
-            >
-              Delete selected
-            </button>
-            <button
-              disabled={!!busy || !photos.length}
-              className="danger"
-              onClick={() => bulk(photos, 'delete')}
-            >
-              Delete all
-            </button>
           </div>
         </>
       )}
-      {!items.length && <p>No photos to show.</p>}
-      <div className="cards">
+      {!busy && !items.length && <p>No photos to show.</p>}
+      <div className="cards gallery-cards">
         {items
           .slice(current * 16, current * 16 + (gallery ? 16 : 4))
           .map((p) => (
             <article className="panel stack" key={p.id}>
               <button className="photo" onClick={() => view(p.id)}>
                 <Thumbnail photo={p} />
+                <span className={'photo-kind ' + photoKind(p)}>
+                  {
+                    { raw: 'Raw', framed: 'Framed', unknown: 'Unclassified' }[
+                      photoKind(p)
+                    ]
+                  }
+                </span>
               </button>
               <label>
                 {gallery && (
                   <input
                     type="checkbox"
-                    checked={ids.includes(p.id)}
+                    checked={selected.has(p.id)}
                     onChange={(e) =>
                       select(
                         e.target.checked
@@ -582,7 +738,7 @@ function Gallery({ photos, bulk, busy, exportAll, gallery, refresh }) {
               </small>
               <div className="row">
                 {p.status === 'Uploaded' && <Check />}
-                {p.status}
+                {p.status === 'Uploaded' ? 'Synced' : p.status}
                 {p.error && <small>{p.error}</small>}
               </div>
               {gallery && (
@@ -640,7 +796,10 @@ function Gallery({ photos, bulk, busy, exportAll, gallery, refresh }) {
       )}
       {photos.some((p) => p.id === preview) && (
         <GalleryPhoto
+          key={preview}
           photo={photos.find((p) => p.id === preview)}
+          photos={photos}
+          view={view}
           close={() => view(null)}
         />
       )}
@@ -648,18 +807,30 @@ function Gallery({ photos, bulk, busy, exportAll, gallery, refresh }) {
   )
 }
 function Thumbnail({ photo }) {
+  const node = useRef(null)
   const [file, set] = useState(photo.thumb),
     url = useURL(file),
     { report } = useBooth()
   useEffect(() => {
-    if (!file)
-      getFile(photo, true)
-        .then(async (thumb) => {
-          set(thumb)
-          const p = await get(photo.id, 'photos')
-          if (p) await put(photo.id, { ...p, thumb }, 'photos')
-        })
-        .catch(report)
+    if (file) return
+    let active = true
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return
+        observer.disconnect()
+        getFile(photo, true)
+          .then((thumb) => {
+            if (active) set(thumb)
+          })
+          .catch(report)
+      },
+      { rootMargin: '250px' },
+    )
+    observer.observe(node.current)
+    return () => {
+      active = false
+      observer.disconnect()
+    }
   }, [photo, file, report])
-  return <img loading="lazy" src={url} alt={photo.name} />
+  return <img ref={node} loading="lazy" src={url} alt={photo.name} />
 }

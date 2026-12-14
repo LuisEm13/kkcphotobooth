@@ -7,6 +7,8 @@ const db = openDB('kkc-booth-v1', 1, {
 })
 export const get = async (key, store = 'app') => (await db).get(store, key)
 export const list = async (store) => (await db).getAll(store)
+export const fileKeys = async () =>
+  new Set(await (await db).getAllKeys('files'))
 export const put = async (key, value, store = 'app') =>
   (await db).put(store, value, key)
 export const remove = async (key, store = 'app') =>
@@ -56,3 +58,15 @@ export const explain = (e) =>
   e?.name === 'QuotaExceededError'
     ? 'Local storage is full. Export your photos and free space, then retry.'
     : e?.message || 'Unable to save. Please try again.'
+
+// An earlier request can finish after a newer frame or settings edit was
+// queued under the same key. Compare and update in one IDB transaction.
+export async function settleJob(job, retry) {
+  const tx = (await db).transaction('queue', 'readwrite')
+  const current = await tx.store.get(job.key)
+  if (current?.revision === job.revision) {
+    if (retry) await tx.store.put(retry, job.key)
+    else await tx.store.delete(job.key)
+  }
+  await tx.done
+}

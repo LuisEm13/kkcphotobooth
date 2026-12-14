@@ -48,7 +48,7 @@ const groups = [
     ['upload', 'Automatically upload saved framed photos'],
     ['downloadRaw', 'Allow guests to download originals'],
     ['downloadFramed', 'Allow guests to download framed photos'],
-    ['quality', 'JPEG quality', 0.6, 1, 0.01],
+    ['quality', 'Framed JPEG quality', 0.6, 1, 0.01],
     ['backup', 'Keep framed backup after sync'],
     ['sync', 'Automatically retry uploads'],
     ['limit', 'Estimated storage limit (MB)', 1, 100000],
@@ -114,7 +114,9 @@ export default function SettingsPage() {
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        save(values).catch(report)
+        save(values)
+          .then(() => edit({}))
+          .catch(report)
       }}
       className="stack"
     >
@@ -214,9 +216,9 @@ export default function SettingsPage() {
           </div>
           {title === 'Storage' && (
             <small>
-              Originals use full-resolution PNG. Uploads are off by default. QR
-              sharing needs the matching upload and guest download options
-              enabled. Unsynced files stay on this station.
+              Trusted stations keep the original PNG locally by default. Cloud
+              copies use full-resolution JPEG. Local backup options apply only
+              to this browser. Unsynced files stay here until uploaded.
             </small>
           )}
           {title === 'Kiosk' && (
