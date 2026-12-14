@@ -8,6 +8,11 @@ import {
   Trash2,
   Upload,
   Plus,
+  Minus,
+  Camera,
+  Image as ImageIcon,
+  Scan,
+  RotateCcw,
   Save,
   ArrowUp,
   ArrowDown,
@@ -198,8 +203,13 @@ export function Frames() {
           Resume frame draft · {f.name}
         </Link>
       ))}
-      <div className="row">
-        <Field label="Search frames" value={search} onChange={filter} />
+      <div className="frame-filters">
+        <Field
+          placeholder="Find a frame"
+          label="Search frames"
+          value={search}
+          onChange={filter}
+        />
         <Field
           label="Sort"
           value={sort}
@@ -208,7 +218,15 @@ export function Frames() {
         />
       </div>
       {frameGroups(items).map(([title, group]) => (
-        <section className="stack" key={title} aria-label={title}>
+        <section
+          className={
+            title === 'Custom Frames'
+              ? 'stack frame-group'
+              : 'stack frame-group raw-group'
+          }
+          key={title}
+          aria-label={title}
+        >
           <h3>{title}</h3>
           {!group.length && (
             <p>
@@ -243,7 +261,7 @@ export function Frames() {
                     </small>
                     {!f.active && <strong>Disabled</strong>}
                   </div>
-                  <div className="row">
+                  <div className="frame-actions">
                     <button
                       disabled={!f.active}
                       title="Set as preferred"
@@ -495,9 +513,7 @@ function Workspace({ initial }) {
   }
   return (
     <>
-      <div className="row">
-        <Link to="/frames">← Frames</Link>
-        {pending.length > 0 && <small>{pending.length} more to review</small>}
+      <div className="frame-meta">
         <Field
           label="Frame name"
           maxLength={95}
@@ -505,228 +521,304 @@ function Workspace({ initial }) {
           onChange={(name) => change({ name })}
         />
         <button disabled={saving} className="primary" onClick={commit}>
-          <Save /> Save frame
+          <Save /> {saving ? 'Saving…' : 'Save frame'}
         </button>
       </div>
+      {pending.length > 0 && <small>{pending.length} more to review</small>}
       {f.transparent === false && (
         <strong className="danger">
           This PNG has no transparency. Opaque artwork will cover your photos.
         </strong>
       )}
-      <div className="row">
-        <button
-          title="Undo"
-          disabled={!undo.current.length}
-          onClick={() => history(undo, redo)}
-        >
-          <Undo2 />
-        </button>
-        <button
-          title="Redo"
-          disabled={!redo.current.length}
-          onClick={() => history(redo, undo)}
-        >
-          <Redo2 />
-        </button>
-        <button onClick={() => magnify(Math.max(0.5, zoom - 0.25))}>−</button>
-        {zoom * 100}%
-        <button onClick={() => magnify(Math.min(4, zoom + 0.25))}>+</button>
-        <label>
+      <div
+        className="editor-toolbar panel"
+        role="group"
+        aria-label="Frame tools"
+      >
+        <div className="tool-group" role="group" aria-label="Edit history">
+          <button
+            title="Undo"
+            disabled={!undo.current.length}
+            onClick={() => history(undo, redo)}
+          >
+            <Undo2 />
+          </button>
+          <button
+            title="Redo"
+            disabled={!redo.current.length}
+            onClick={() => history(redo, undo)}
+          >
+            <Redo2 />
+          </button>
+        </div>
+        <div className="tool-group zoom-group" role="group" aria-label="Zoom">
+          <button
+            title="Zoom out"
+            disabled={zoom <= 0.5}
+            onClick={() => magnify(zoom - 0.25)}
+          >
+            <Minus />
+          </button>
+          <output aria-label="Zoom percentage">{zoom * 100}%</output>
+          <button
+            title="Zoom in"
+            disabled={zoom >= 4}
+            onClick={() => magnify(zoom + 0.25)}
+          >
+            <Plus />
+          </button>
+        </div>
+        <label className="snap">
           <input type="checkbox" checked={snap} onChange={() => grid(!snap)} />
           Snap 10 px
         </label>
-        <button onClick={() => (preview ? show(null) : sample())}>
-          {preview ? 'Edit slots' : 'Sample preview'}
-        </button>
-        <button onClick={() => test(!testing)}>
-          {testing ? 'Stop camera' : 'Camera preview'}
-        </button>
-      </div>
-      {testing && <TestCamera s={s} onPhoto={sample} />}
-      <div className="editor">
-        <div className="viewport">
-          <div
-            ref={board}
-            className="board"
-            style={{
-              width: zoom * 100 + '%',
-              maxWidth: (zoom * 65 * f.width) / f.height + 'vh',
-              aspectRatio: f.width / f.height,
-              backgroundColor: f.color || 'white',
+        <div className="preview-tools">
+          <button
+            aria-pressed={!!preview && !testing}
+            onClick={() => {
+              if (testing) test(false)
+              if (preview && !testing) show(null)
+              else sample()
             }}
           >
-            {preview ? (
-              <img className="art" src={previewURL} alt="Composed preview" />
-            ) : (
-              <>
-                {art && (
-                  <img className="art" src={art} alt="Transparent frame" />
-                )}
-                <div className="guide" />
-                {f.slots.map((x, j) => (
-                  <div
-                    key={j}
-                    className={'area ' + (i === j ? 'selected' : '')}
-                    style={position(x, f)}
-                    onPointerDown={(e) => begin(e, j)}
-                    onPointerMove={pointer}
-                    onLostPointerCapture={() => (drag.current = null)}
-                  >
-                    <b>{j + 1}</b>
-                    {i === j &&
-                      ['nw', 'ne', 'sw', 'se'].map((h) => (
-                        <i key={h} className={h} data-handle={h} />
-                      ))}
-                  </div>
-                ))}
-              </>
-            )}
-          </div>
+            <ImageIcon />
+            {preview && !testing ? 'Edit slots' : 'Sample preview'}
+          </button>
+          <button aria-pressed={testing} onClick={() => test(!testing)}>
+            <Camera />
+            {testing ? 'Stop camera' : 'Camera preview'}
+          </button>
         </div>
-        <section className="panel stack">
-          <h3>Photo slots · {f.slots.length}</h3>
-          <div className="row">
-            {f.slots.map((_, j) => (
-              <button
-                key={j}
-                className={i === j ? 'primary' : ''}
-                onClick={() => pick(j)}
-              >
-                {j + 1}
-              </button>
-            ))}
-            <button disabled={f.slots.length >= 16} onClick={() => add(false)}>
-              <Plus /> Add
-            </button>
+      </div>
+      <div className="editor">
+        <div className="workbench panel">
+          <div className="canvas-bar">
+            <b>
+              {testing
+                ? 'Camera preview'
+                : preview
+                  ? 'Sample preview'
+                  : 'Layout'}
+            </b>
+            <small>
+              {f.width} × {f.height} px
+            </small>
           </div>
-          <small>Slot numbers are the capture sequence.</small>
-          <div className="row">
-            <button disabled={!i} title="Earlier" onClick={() => move(-1)}>
-              <ArrowUp />
-            </button>
+          {testing ? (
+            <div className="camera-sample">
+              <TestCamera s={s} onPhoto={sample} />
+            </div>
+          ) : (
+            <div className="viewport">
+              <div
+                ref={board}
+                className="board"
+                style={{
+                  width:
+                    'min(' +
+                    zoom * 100 +
+                    'cqw, ' +
+                    (zoom * 100 * f.width) / f.height +
+                    'cqh)',
+                  aspectRatio: f.width / f.height,
+                  backgroundColor: f.color || 'white',
+                }}
+              >
+                {preview ? (
+                  <img
+                    className="art"
+                    src={previewURL}
+                    alt="Composed preview"
+                  />
+                ) : (
+                  <>
+                    {art && (
+                      <img className="art" src={art} alt="Transparent frame" />
+                    )}
+                    <div className="guide" />
+                    {f.slots.map((x, j) => (
+                      <div
+                        key={j}
+                        className={'area ' + (i === j ? 'selected' : '')}
+                        style={position(x, f)}
+                        onPointerDown={(e) => begin(e, j)}
+                        onPointerMove={pointer}
+                        onLostPointerCapture={() => (drag.current = null)}
+                      >
+                        <b>{j + 1}</b>
+                        {i === j &&
+                          ['nw', 'ne', 'sw', 'se'].map((h) => (
+                            <i key={h} className={h} data-handle={h} />
+                          ))}
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+        <aside className="inspector stack">
+          <section className="panel stack">
+            <div className="row justify-between">
+              <h3>
+                Photo slots <span>{f.slots.length}</span>
+              </h3>
+              <button
+                disabled={f.slots.length >= 16}
+                onClick={() => add(false)}
+              >
+                <Plus /> Add
+              </button>
+            </div>
+            <div className="row slot-picks">
+              {f.slots.map((_, j) => (
+                <button
+                  key={j}
+                  aria-pressed={i === j}
+                  className={i === j ? 'primary icon' : 'icon'}
+                  onClick={() => pick(j)}
+                >
+                  {j + 1}
+                </button>
+              ))}
+            </div>
+            <small>Slot numbers are the capture sequence.</small>
+            <div className="row slot-tools">
+              <button disabled={!i} title="Earlier" onClick={() => move(-1)}>
+                <ArrowUp />
+              </button>
+              <button
+                title="Later"
+                disabled={i === f.slots.length - 1}
+                onClick={() => move(1)}
+              >
+                <ArrowDown />
+              </button>
+              <button
+                title="Duplicate slot"
+                disabled={f.slots.length >= 16}
+                onClick={() => add(true)}
+              >
+                <Copy />
+              </button>
+              <button
+                disabled={f.slots.length < 2}
+                className="danger"
+                title="Delete slot"
+                onClick={() => {
+                  change({ slots: f.slots.filter((_, j) => i !== j) })
+                  pick(0)
+                }}
+              >
+                <Trash2 />
+              </button>
+            </div>
+            <div className="field-pair">
+              {Object.entries({
+                x: 'X',
+                y: 'Y',
+                w: 'Width',
+                h: 'Height',
+                angle: 'Rotation °',
+                radius: 'Corner radius',
+              }).map(([k, label]) => (
+                <Field
+                  key={k}
+                  label={label}
+                  type="number"
+                  value={Math.round(p[k] * 100) / 100}
+                  onChange={(n) =>
+                    patch({
+                      [k]: Math.max(
+                        k === 'w' || k === 'h'
+                          ? 1
+                          : k === 'radius'
+                            ? 0
+                            : -16000,
+                        Math.min(16000, n),
+                      ),
+                    })
+                  }
+                />
+              ))}
+            </div>
+            <Field
+              label="Set aspect ratio"
+              value=""
+              options={[['', 'Free'], '1:1', '2:3', '3:2', '4:3', '16:9']}
+              onChange={(v) => {
+                if (v) {
+                  const [w, h] = v.split(':')
+                  patch({ h: (p.w * h) / w })
+                }
+              }}
+            />
+            {f.file && (
+              <button onClick={() => detect().catch(report)}>
+                <Scan /> Detect transparent slots
+              </button>
+            )}
             <button
-              title="Later"
-              disabled={i === f.slots.length - 1}
-              onClick={() => move(1)}
-            >
-              <ArrowDown />
-            </button>
-            <button
-              title="Duplicate slot"
-              disabled={f.slots.length >= 16}
-              onClick={() => add(true)}
-            >
-              <Copy />
-            </button>
-            <button
-              disabled={f.slots.length < 2}
-              title="Delete slot"
               onClick={() => {
-                change({ slots: f.slots.filter((_, j) => i !== j) })
+                change(original)
                 pick(0)
               }}
             >
-              <Trash2 />
+              <RotateCcw /> Reset layout
             </button>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            {Object.entries({
-              x: 'X',
-              y: 'Y',
-              w: 'Width',
-              h: 'Height',
-              angle: 'Rotation °',
-              radius: 'Corner radius',
-            }).map(([k, label]) => (
-              <Field
-                key={k}
-                label={label}
-                type="number"
-                value={Math.round(p[k] * 100) / 100}
-                onChange={(n) =>
-                  patch({
-                    [k]: Math.max(
-                      k === 'w' || k === 'h' ? 1 : k === 'radius' ? 0 : -16000,
-                      Math.min(16000, n),
-                    ),
-                  })
-                }
-              />
-            ))}
-          </div>
-          <Field
-            label="Set aspect ratio"
-            value=""
-            options={[['', 'Free'], '1:1', '2:3', '3:2', '4:3', '16:9']}
-            onChange={(v) => {
-              if (v) {
-                const [w, h] = v.split(':')
-                patch({ h: (p.w * h) / w })
+          </section>
+          <section className="panel stack">
+            <h3>Output</h3>
+            <Field
+              label="Print size"
+              options={[['', 'Custom'], ...Object.keys(papers)]}
+              value={
+                Object.keys(papers).find(
+                  (k) => papers[k].join() === [f.width, f.height].join(),
+                ) || ''
               }
-            }}
-          />
-          {f.file && (
-            <button onClick={() => detect().catch(report)}>
-              Detect transparent slots
+              onChange={(v) => {
+                if (v) change({ ...scaleFrame(f, ...papers[v]), layout: v })
+              }}
+            />
+            <div className="field-pair">
+              {['width', 'height'].map((k) => (
+                <label key={k + f[k]}>
+                  Output {k}
+                  <input
+                    type="number"
+                    defaultValue={f[k]}
+                    onBlur={(e) => {
+                      const n = +e.target.value
+                      if (n !== f[k])
+                        resize(
+                          k === 'width' ? n : f.width,
+                          k === 'height' ? n : f.height,
+                        )
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
+            <label>
+              <input
+                type="checkbox"
+                checked={!!f.brand}
+                onChange={() => change({ brand: !f.brand })}
+              />{' '}
+              Event caption
+            </label>
+            <button
+              onClick={async () => {
+                await remove(key)
+                finishDraft()
+              }}
+            >
+              Discard draft
             </button>
-          )}
-          <button
-            onClick={() => {
-              change(original)
-              pick(0)
-            }}
-          >
-            Reset layout
-          </button>
-          <h3>Output</h3>
-          <Field
-            label="Print size"
-            options={[['', 'Custom'], ...Object.keys(papers)]}
-            value={
-              Object.keys(papers).find(
-                (k) => papers[k].join() === [f.width, f.height].join(),
-              ) || ''
-            }
-            onChange={(v) => {
-              if (v) change({ ...scaleFrame(f, ...papers[v]), layout: v })
-            }}
-          />
-          <div className="grid grid-cols-2 gap-3">
-            {['width', 'height'].map((k) => (
-              <label key={k + f[k]}>
-                Output {k}
-                <input
-                  type="number"
-                  defaultValue={f[k]}
-                  onBlur={(e) => {
-                    const n = +e.target.value
-                    if (n !== f[k])
-                      resize(
-                        k === 'width' ? n : f.width,
-                        k === 'height' ? n : f.height,
-                      )
-                  }}
-                />
-              </label>
-            ))}
-          </div>
-          <label>
-            <input
-              type="checkbox"
-              checked={!!f.brand}
-              onChange={() => change({ brand: !f.brand })}
-            />{' '}
-            Event caption
-          </label>
-          <button
-            onClick={async () => {
-              await remove(key)
-              finishDraft()
-            }}
-          >
-            Discard draft
-          </button>
-        </section>
+          </section>
+        </aside>
       </div>
     </>
   )

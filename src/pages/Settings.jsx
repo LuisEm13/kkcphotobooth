@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Save } from 'lucide-react'
 import { useBooth } from '../context'
 import { Field, useURL, Fullscreen, Mini } from '../components/UI'
 import { CameraSettings } from '../components/Camera'
@@ -82,7 +81,7 @@ function Asset({ name, file, set }) {
     }
   }
   return (
-    <div className="stack">
+    <div className="stack asset-field">
       <label>
         Event {name}
         <input
@@ -93,7 +92,7 @@ function Asset({ name, file, set }) {
       </label>
       {file && (
         <div className="row">
-          <img className="h-14" src={url} alt={name} />
+          <img src={url} alt={name} />
           <button type="button" onClick={() => set(null)}>
             Remove
           </button>
@@ -118,102 +117,119 @@ export default function SettingsPage() {
           .then(() => edit({}))
           .catch(report)
       }}
-      className="stack"
+      className="stack settings-form"
+      id="booth-settings"
     >
       {groups.map(([title, ...fields]) => (
         <section key={title} className="panel stack">
           <h3>{title}</h3>
-          <div className="fields">
-            {fields.map(([k, label, type, max, step]) =>
-              typeof values[k] === 'boolean' ? (
-                <label key={k}>
-                  <input
-                    type="checkbox"
-                    checked={values[k]}
-                    onChange={(e) => set(k, e.target.checked)}
+          {fields.some(([k]) => typeof values[k] !== 'boolean') ||
+          title === 'Camera' ||
+          title === 'Capture mode' ? (
+            <div
+              className={title === 'Capture mode' ? 'mode-fields' : 'fields'}
+            >
+              {fields
+                .filter(([k]) => typeof values[k] !== 'boolean')
+                .map(([k, label, type, max, step]) => (
+                  <Field
+                    key={k}
+                    label={label}
+                    type={
+                      typeof type === 'number'
+                        ? 'number'
+                        : Array.isArray(type)
+                          ? 'text'
+                          : type
+                    }
+                    required={k !== 'date'}
+                    min={typeof type === 'number' ? type : undefined}
+                    max={max}
+                    step={step || 1}
+                    options={Array.isArray(type) ? type : null}
+                    value={values[k]}
+                    onChange={(v) => set(k, v)}
+                    maxLength={90}
                   />
-                  {label}
-                </label>
-              ) : (
-                <Field
-                  key={k}
-                  label={label}
-                  type={
-                    typeof type === 'number'
-                      ? 'number'
-                      : Array.isArray(type)
-                        ? 'text'
-                        : type
-                  }
-                  required={k !== 'date'}
-                  min={typeof type === 'number' ? type : undefined}
-                  max={max}
-                  step={step || 1}
-                  options={Array.isArray(type) ? type : null}
-                  value={values[k]}
-                  onChange={(v) => set(k, v)}
-                  maxLength={90}
-                />
-              ),
-            )}
-            {title === 'Event' &&
-              ['logo', 'background'].map((k) => (
-                <Asset
-                  key={k}
-                  name={k}
-                  file={values[k]}
-                  set={(v) =>
-                    edit({
-                      ...edits,
-                      [k]: v,
-                      [k + 'Version']: crypto.randomUUID(),
-                    })
-                  }
-                />
-              ))}
-            {title === 'Capture mode' && (
-              <>
-                <label>
-                  Preferred capture mode
-                  <select
-                    value={choice.id}
-                    onChange={(e) => set('frame', e.target.value)}
-                  >
-                    {frameGroups(enabled).map(
-                      ([title, frames]) =>
-                        frames.length > 0 && (
-                          <optgroup key={title} label={title}>
-                            {frames.map((f) => (
-                              <option key={f.id} value={f.id}>
-                                {f.name} · {frameDetails(f)}
-                              </option>
-                            ))}
-                          </optgroup>
-                        ),
-                    )}
-                  </select>
-                </label>
-                <div className="example">
-                  <Mini frame={choice} />
+                ))}
+              {title === 'Event' && (
+                <div className="asset-fields">
+                  {['logo', 'background'].map((k) => (
+                    <Asset
+                      key={k}
+                      name={k}
+                      file={values[k]}
+                      set={(v) =>
+                        edit({
+                          ...edits,
+                          [k]: v,
+                          [k + 'Version']: crypto.randomUUID(),
+                        })
+                      }
+                    />
+                  ))}
                 </div>
-                <Link className="btn" to="/frames">
-                  Manage available frames
-                </Link>
-              </>
-            )}
-            {title === 'Camera' && <CameraSettings s={values} set={set} />}
-            {title === 'Sound' && (
-              <button
-                type="button"
-                onClick={() => {
-                  unlock()
-                  tone(values.volume)
-                }}
-              >
-                Test sound
-              </button>
-            )}
-          </div>
+              )}
+              {title === 'Capture mode' && (
+                <>
+                  <label>
+                    Preferred capture mode
+                    <select
+                      value={choice.id}
+                      onChange={(e) => set('frame', e.target.value)}
+                    >
+                      {frameGroups(enabled).map(
+                        ([title, frames]) =>
+                          frames.length > 0 && (
+                            <optgroup key={title} label={title}>
+                              {frames.map((f) => (
+                                <option key={f.id} value={f.id}>
+                                  {f.name} · {frameDetails(f)}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ),
+                      )}
+                    </select>
+                  </label>
+                  <div className="example">
+                    <Mini frame={choice} />
+                  </div>
+                  <Link className="btn" to="/frames">
+                    Manage available frames
+                  </Link>
+                </>
+              )}
+              {title === 'Camera' && <CameraSettings s={values} set={set} />}
+              {title === 'Sound' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlock()
+                    tone(values.volume)
+                  }}
+                >
+                  Test sound
+                </button>
+              )}
+            </div>
+          ) : null}
+          {fields.some(([k]) => typeof values[k] === 'boolean') && (
+            <div className="toggle-fields">
+              {fields
+                .filter(([k]) => typeof values[k] === 'boolean')
+                .map(([k, label]) => (
+                  <label key={k}>
+                    <input
+                      type="checkbox"
+                      checked={values[k]}
+                      onChange={(e) => set(k, e.target.checked)}
+                    />
+                    {label}
+                  </label>
+                ))}
+            </div>
+          )}
           {title === 'Storage' && (
             <small>
               Trusted stations keep the original PNG locally by default. Cloud
@@ -228,11 +244,6 @@ export default function SettingsPage() {
           )}
         </section>
       ))}
-      <div className="savebar">
-        <button className="primary">
-          <Save /> Save Settings
-        </button>
-      </div>
     </form>
   )
 }

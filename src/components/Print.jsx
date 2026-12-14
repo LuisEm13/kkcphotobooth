@@ -42,7 +42,7 @@ export default function Print({ file, width, height, close }) {
     }
   }
   return createPortal(
-    <div className="print-modal">
+    <div className="print-modal" data-theme={s.theme}>
       <div className="dialog stack">
         <div className="row justify-between">
           <h3>Print preview</h3>
@@ -56,7 +56,7 @@ export default function Print({ file, width, height, close }) {
         >
           {sheet}
         </div>
-        <div className="row">
+        <div className="print-fields">
           <Field
             label="Paper (inches)"
             options={['Auto', ...Object.keys(papers), 'Custom']}
@@ -82,7 +82,7 @@ export default function Print({ file, width, height, close }) {
           />
         </div>
         {size === 'Custom' && !double && (
-          <div className="row">
+          <div className="print-fields">
             <Field
               type="number"
               label="Width (in)"

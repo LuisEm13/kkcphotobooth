@@ -155,8 +155,8 @@ export default function AdminGate({ children }) {
   }
   if (unlocked) return children
   return (
-    <main className="guest stack items-center justify-center">
-      <img src="/camera.svg" width="110" alt="" />
+    <main className="guest stack items-center justify-center admin-gate">
+      <img src="/camera.svg" width="96" alt="" />
       <h2>{setup ? 'Set administrator password' : 'Administrator access'}</h2>
       {setup != null && (
         <form className="admin-access stack panel" onSubmit={submit}>
@@ -211,7 +211,7 @@ export default function AdminGate({ children }) {
       )}
       {error && <p role="alert">{error}</p>}
       {setup == null && !error && <p>Checking this station…</p>}
-      <Link className="btn" to="/">
+      <Link className="btn gate-back" to="/">
         Back to Photo Booth
       </Link>
     </main>

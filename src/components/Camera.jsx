@@ -349,12 +349,12 @@ export function CameraSettings({ s, set }) {
       <button type="button" onClick={() => setTesting(!testing)}>
         {testing ? 'Stop camera' : 'Test camera'}
       </button>
-      <small style={{ gridColumn: '1 / -1' }}>
+      <small className="full-row">
         Saved in this browser for every session. If your camera is missing,
         select Test camera and allow access.
       </small>
       {testing && (
-        <div style={{ gridColumn: '1 / -1' }}>
+        <div className="full-row">
           <TestCamera s={s} onReady={() => refresh((n) => n + 1)} />
         </div>
       )}

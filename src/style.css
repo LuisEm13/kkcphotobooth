@@ -341,11 +341,6 @@ h1 {
   height: auto;
   stroke-width: 1.5;
 }
-.admin-access {
-  width: min(100%, 400px);
-  color: var(--ink);
-  text-align: left;
-}
 .frame-groups {
   width: 100%;
   min-width: 0;
@@ -674,6 +669,54 @@ input {
 }
 .print-modal {
   z-index: 35;
+}
+@media screen {
+  .print-modal .dialog {
+    width: min(100%, 560px);
+    padding: clamp(16px, 4vw, 24px);
+    border-radius: 16px;
+    color: var(--ink);
+    background: var(--paper);
+    align-items: stretch;
+  }
+  .print-modal button {
+    border-radius: 10px;
+    padding: 8px 16px;
+    font-size: 1rem;
+  }
+  .print-modal button[title] {
+    padding: 0;
+    width: 44px;
+  }
+  .print-fields {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 12px;
+    align-items: end;
+  }
+  .print-fields label {
+    min-width: 0;
+    font-size: 0.875rem;
+    gap: 8px;
+  }
+  .print-fields :is(select, input) {
+    width: 100%;
+    height: 44px;
+    padding: 8px;
+    font-size: 1rem;
+  }
+}
+@media screen and (max-width: 520px) {
+  .print-fields {
+    grid-auto-flow: row;
+    gap: 8px;
+  }
+  .print-fields label {
+    display: grid;
+    grid-template-columns: 104px minmax(0, 1fr);
+    align-items: center;
+  }
 }
 .sheet {
   background: white;

@@ -2,6 +2,9 @@ import { useEffect, useState, useMemo, useRef } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import {
   Camera,
+  LockKeyhole,
+  Save,
+  ArrowLeft,
   Images,
   Settings,
   LayoutDashboard,
@@ -54,6 +57,31 @@ const links = [
   ['/storage', 'Storage Management', HardDrive],
   ['/settings', 'Settings', Settings],
 ]
+function PageHeader({ pathname }) {
+  const editor = pathname.startsWith('/frames/editor/')
+  return (
+    <header className="page-heading">
+      {editor && (
+        <Link
+          to="/frames"
+          className="btn icon"
+          title="Back to Frame Manager"
+          aria-label="Back to Frame Manager"
+        >
+          <ArrowLeft />
+        </Link>
+      )}
+      <h2>
+        {links.find(([path]) => path === pathname)?.[1] || 'Frame Editor'}
+      </h2>
+      {pathname === '/settings' && (
+        <button type="submit" form="booth-settings" className="primary">
+          <Save /> Save Settings
+        </button>
+      )}
+    </header>
+  )
+}
 function Activity({ jobs }) {
   const [, redraw] = useState(0)
   const { report } = useBooth()
@@ -66,7 +94,7 @@ function Activity({ jobs }) {
   if (!job) return null
   const percent = progress.get(job.id)
   return (
-    <div className="row" role="status">
+    <div className="row sync-status" role="status">
       {percent == null ? (
         <>
           <span>
@@ -79,7 +107,7 @@ function Activity({ jobs }) {
           <span>
             Syncing {job.action} · {percent}%
           </span>
-          <progress value={percent} max={100} style={{ width: 150 }} />
+          <progress value={percent} max={100} />
         </>
       )}
     </div>
@@ -114,29 +142,50 @@ export default function Management() {
   return (
     <AdminGate key={cloud && online ? 'online' : 'offline'}>
       <div className="manage">
-        <nav>
+        <nav aria-label="Management">
           <Link className="wordmark" to="/">
-            <img width="66" src="/camera.svg" alt="" />
-            KKC Photo Booth
+            <img width="56" src="/camera.svg" alt="" />
+            <span>
+              KKC
+              <br />
+              Photo Booth
+            </span>
           </Link>
-          {links.map(([path, name, Icon]) => (
-            <NavLink key={path} end={path === '/'} to={path}>
-              <Icon />
-              {name}
-            </NavLink>
-          ))}
-          <button onClick={() => window.dispatchEvent(new Event('admin-lock'))}>
-            Lock management
-          </button>
-          <small>
-            {online ? '● Online' : '○ Offline'} ·{' '}
-            {cloud ? jobs.length + ' pending' : 'Local station'}
-          </small>
+          <div className="nav-links">
+            {links.map(([path, name, Icon]) => (
+              <NavLink
+                key={path}
+                end={path === '/'}
+                to={path}
+                aria-label={name}
+              >
+                <Icon />
+                <span>{name}</span>
+                <span className="nav-short">
+                  {{
+                    '/': 'Booth',
+                    '/frames': 'Frames',
+                    '/gallery': 'Gallery',
+                    '/storage': 'Storage',
+                  }[path] || name}
+                </span>
+              </NavLink>
+            ))}
+          </div>
+          <div className="nav-footer">
+            <button
+              onClick={() => window.dispatchEvent(new Event('admin-lock'))}
+            >
+              <LockKeyhole /> Lock management
+            </button>
+            <small>
+              {online ? '● Online' : '○ Offline'} ·{' '}
+              {cloud ? jobs.length + ' pending' : 'Local station'}
+            </small>
+          </div>
         </nav>
         <main key={pathname} className="stack">
-          <h2>
-            {links.find(([path]) => path === pathname)?.[1] || 'Frame Editor'}
-          </h2>
+          <PageHeader pathname={pathname} />
           <Activity jobs={jobs} />
           {pathname === '/settings' ? (
             <>
@@ -201,6 +250,7 @@ function metrics(photos, frames, s) {
       'Stored photos': uploaded.length,
       'Average file size': bytes(average),
       'Estimated photos remaining': average ? Math.floor(left / average) : '—',
+      'Pending Uploads': pending.length,
       'Local only': photos.filter((p) => p.status === 'Local only').length,
     },
   }
@@ -366,7 +416,15 @@ function Library({ page }) {
   return (
     <>
       {loading && <p role="status">Refreshing cloud photos…</p>}
-      <section className={gallery ? 'metrics gallery-metrics' : 'metrics'}>
+      <section
+        className={
+          gallery
+            ? 'metrics gallery-metrics'
+            : storage
+              ? 'metrics storage-metrics'
+              : 'metrics dashboard-metrics'
+        }
+      >
         {Object.entries(storage ? detail : summary)
           .filter(
             ([name]) =>
@@ -419,7 +477,7 @@ function Library({ page }) {
         !gallery && (
           <section className="panel stack">
             <h3>Quick actions</h3>
-            <div className="row">
+            <div className="quick-actions">
               {[
                 ['/', 'Launch Photo Booth'],
                 ['/frames#upload', 'Upload New Frame'],
@@ -460,9 +518,11 @@ function Library({ page }) {
             </p>
           ))}
           {drafts.map((d) => (
-            <div className="row" key={d.id}>
-              Unfinished · {d.frame.name} ·{' '}
-              {new Date(d.created).toLocaleString()}
+            <div className="row draft-actions" key={d.id}>
+              <span>
+                Unfinished · {d.frame.name} ·{' '}
+                {new Date(d.created).toLocaleString()}
+              </span>
               <button
                 onClick={() => {
                   change(d)
@@ -736,13 +796,13 @@ function Gallery({
                 {new Date(p.created).toLocaleString()} · {bytes(p.size)} ·{' '}
                 {p.id.slice(0, 8)}
               </small>
-              <div className="row">
+              <div className="row upload-status">
                 {p.status === 'Uploaded' && <Check />}
                 {p.status === 'Uploaded' ? 'Synced' : p.status}
                 {p.error && <small>{p.error}</small>}
               </div>
               {gallery && (
-                <div className="row">
+                <div className="row photo-actions">
                   <button
                     title="Download photo"
                     onClick={() =>
@@ -781,7 +841,7 @@ function Gallery({
           ))}
       </div>
       {gallery && items.length > 16 && (
-        <div className="row">
+        <div className="row pagination">
           <button disabled={!current} onClick={() => go(current - 1)}>
             Previous
           </button>

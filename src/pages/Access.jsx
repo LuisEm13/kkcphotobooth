@@ -61,7 +61,7 @@ export default function Access() {
           Pair only the devices that should save guest sessions and
           automatically upload photos.
         </p>
-        <form className="row" onSubmit={invite}>
+        <form className="station-form" onSubmit={invite}>
           <label>
             Station name
             <input name="name" maxLength={80} required />
@@ -99,7 +99,7 @@ export default function Access() {
           Refresh devices
         </button>
         {devices.map((d) => (
-          <div className="row justify-between" key={d.id}>
+          <div className="row station-record" key={d.id}>
             <span>
               <b>{d.device_name}</b> · expires{' '}
               {new Date(d.expires_at).toLocaleDateString()}
