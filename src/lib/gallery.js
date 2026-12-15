@@ -23,11 +23,12 @@ export function mergePhotos(local, remote, missing = new Map()) {
       // without presenting a stale link, charging it to cloud usage or retrying it.
       if (missing.get(p.id))
         all.set(p.id, { ...p, status: 'Local backup', token: null })
-    } else if (!server || p.status !== 'Uploaded') all.set(p.id, p)
+    } else if (!server || p.status === 'Deleting') all.set(p.id, p)
     else
       all.set(p.id, {
         ...p,
         ...server,
+        error: null,
         thumb: p.thumb,
         cloudSize: server.size,
         token:

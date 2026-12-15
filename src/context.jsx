@@ -7,7 +7,15 @@ import {
   useMemo,
   useRef,
 } from 'react'
-import { get, put, list, credential, atomic, explain } from './lib/store'
+import {
+  get,
+  put,
+  list,
+  credential,
+  atomic,
+  explain,
+  restoreUploads,
+} from './lib/store'
 import {
   api,
   cloud,
@@ -99,9 +107,7 @@ export function Provider({ children }) {
     const revoked = () => {
       setTrust(false)
       allowed = false
-      tell(
-        'Station access expired or was revoked. Ask the operator to provision this device.',
-      )
+      tell('Offline management access expired. Unlock management online.')
     }
     const check = () => {
       setOnline(navigator.onLine)
@@ -117,17 +123,17 @@ export function Provider({ children }) {
     const onHashChange = () => {
       if (setupCode()) location.reload()
     }
-    const onFocus = async () => {
-      // The station launcher may have paired another tab in this profile.
-      if (
-        checked &&
-        !allowed &&
-        /^\/(settings|dashboard)\/?$/.test(location.pathname)
-      ) {
-        const paired = cloud
-          ? await credential()
-          : import.meta.env.DEV && (await get('localStation'))
-        if (paired) location.reload()
+    const checkStation = async () => {
+      if (!checked) return
+      const paired = cloud
+        ? !!(await credential())
+        : import.meta.env.DEV && !!(await get('localStation'))
+      if (allowed && !paired) revoked()
+      if (!allowed && paired) {
+        allowed = true
+        setTrust(true)
+        await refreshConfig(true)
+        await sync()
       }
     }
     const events = {
@@ -137,7 +143,7 @@ export function Provider({ children }) {
       revoked: revoked,
       fullscreenchange: fullscreen,
       hashchange: onHashChange,
-      focus: () => onFocus().catch(report),
+      focus: () => checkStation().catch(report),
     }
     Object.entries(events).forEach(([k, v]) => window.addEventListener(k, v))
     const timer = setInterval(async () => {
@@ -195,6 +201,8 @@ export function Provider({ children }) {
           frames: config.frames.map(migrateLocalFrame),
         })
       setReady(true)
+      if (cloud)
+        await restoreUploads((id) => enqueue('upload', id)).catch(report)
       update()
       if (
         cloud &&
@@ -202,7 +210,7 @@ export function Provider({ children }) {
         !location.pathname.startsWith('/download/')
       ) {
         await refreshConfig(true).catch(report)
-        if (allowed) sync().catch(report)
+        sync().catch(report)
       }
     }
     boot()

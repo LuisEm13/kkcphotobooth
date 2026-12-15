@@ -213,13 +213,9 @@ async function handle(req: Request) {
   const ip =
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
   await limit('ip-' + (await hash(ip)), 240)
-  if (length > 64000)
-    check(
-      validToken(req.headers.get('x-device')) ||
-        validToken(req.headers.get('x-admin')),
-      'Station provisioning required.',
-      401,
-    )
+  // Limit large bodies before parsing multipart data, including requests
+  // with forged action names. Never trust the publishable key as a user ID.
+  if (length > 64000) await limit('large-' + (await hash(ip)), 60)
   const form = await req.formData(),
     action = String(form.get('action')),
     raw = String(form.get('data'))
@@ -382,13 +378,11 @@ async function handle(req: Request) {
     )
     return { session: secret }
   }
-  if (
-    action === 'upload' ||
-    action === 'verify' ||
-    (action === 'config' && !session)
-  ) {
-    const deviceId = await station('upload')
-    if (action === 'upload') await limit('upload-' + deviceId, 60)
+  if (action === 'upload') {
+    await limit('uploads-ip-' + (await hash(ip)), 40)
+    await limit('uploads-global', 120)
+  } else if (action === 'verify' || (action === 'config' && !session)) {
+    await station('upload')
   } else if (action !== 'public') {
     const locked = 'Unlock management again.'
     check(session && validToken(session), locked, 403)
@@ -399,7 +393,9 @@ async function handle(req: Request) {
       return { ok: true }
     }
     // Background refresh must never keep an unattended device unlocked.
-    const passive = action === 'config' || action === 'adminCheck'
+    const passive = ['config', 'adminCheck', 'gallery', 'thumbnails'].includes(
+      action,
+    )
     const active = unwrap(
       await (
         passive
@@ -741,6 +737,17 @@ async function handle(req: Request) {
     }
   }
   if (action === 'gallery') {
+    // Read before page one. Writes racing pagination invalidate the next poll.
+    const revision = !d.after
+      ? unwrap(
+          await db
+            .from('booth_revision')
+            .select('gallery_version')
+            .eq('id', 1)
+            .single(),
+        ).gallery_version
+      : undefined
+    if (revision && d.revision === revision) return { unchanged: true }
     let query = db
       .from('photos')
       .select(
@@ -754,6 +761,7 @@ async function handle(req: Request) {
     }
     const rows = unwrap(await query)
     return {
+      revision,
       thumbnails: true,
       items: rows.map((p) => ({
         id: p.id,
@@ -961,11 +969,15 @@ async function handle(req: Request) {
   if (action === 'upload') {
     check(
       validToken(d.token) &&
+        validToken(d.sessionKey) &&
+        d.sessionKey !== d.token &&
         Number.isInteger(d.count) &&
         d.count > 0 &&
         d.count <= 16 &&
         typeof d.name === 'string' &&
-        d.name.length <= 120,
+        d.name.trim().length > 0 &&
+        d.name.length <= 120 &&
+        !/[\x00-\x1f]/.test(d.name),
     )
     const existing = unwrap(
       await db
@@ -983,6 +995,7 @@ async function handle(req: Request) {
       )
       return { expires: existing.download_expires_at }
     }
+    check(d.original === undefined || typeof d.original === 'boolean')
     const original = d.original === true
     const group = d.session ?? id
     const photoType = original ? 'raw' : 'framed'
@@ -1005,6 +1018,21 @@ async function handle(req: Request) {
       d.frameId !== '00000000-0000-4000-8000-00000000000e' || original,
       'Raw Photo requires an original.',
     )
+    const count = d.captureCount ?? 0
+    check(
+      count === 0 || (!original && count === d.count),
+      'Capture count mismatch.',
+    )
+    const fields = new Set([
+      'action',
+      'data',
+      'photo',
+      'thumb',
+      ...Array.from({ length: count }, (_, i) => 'capture' + i),
+    ])
+    for (const name of form.keys())
+      check(fields.delete(name), 'Unexpected upload field.')
+    check(!fields.size, 'Missing upload field.')
     const { file, width, height } = await image(form, 'photo', [
       'image/jpeg',
       ...(original ? ['image/png'] : []),
@@ -1020,8 +1048,6 @@ async function handle(req: Request) {
       'Invalid print or thumbnail dimensions.',
     )
     const captures = []
-    const count = d.captureCount ?? 0
-    check(count === 0 || count === d.count, 'Capture count mismatch.')
     for (let i = 0; i < count; i++)
       captures.push(await image(form, 'capture' + i, ['image/jpeg'], 1000000))
     const capture_bytes = captures.reduce((sum, x) => sum + x.file.size, 0)
@@ -1049,6 +1075,13 @@ async function handle(req: Request) {
       'Raw uploads are disabled. Sync Settings first.',
       409,
     )
+    check(
+      original ||
+        (policy?.additional_settings?.upload !== false &&
+          policy?.additional_settings?.saveFramed !== false),
+      'Framed uploads are disabled. Sync Settings first.',
+      409,
+    )
     const guest_download =
       d.shareable !== false &&
       policy?.additional_settings?.[
@@ -1057,7 +1090,12 @@ async function handle(req: Request) {
     const deadline = expires(policy?.qr_expiration_days || 7)
     const created_at = new Date(d.created).toISOString()
     const reserved = unwrap(
-      await db.rpc('kkc_reserve_photo', {
+      await db.rpc('kkc_reserve_guest_photo', {
+        session_digest: await hash(d.sessionKey),
+        slot_in: original ? d.index : -1,
+        legacy_digest: validToken(d.legacyToken)
+          ? await hash(d.legacyToken)
+          : null,
         pid: id,
         group_id_in: group,
         frame: frame_id,
@@ -1066,6 +1104,11 @@ async function handle(req: Request) {
         digest_in: digest,
         amount_in: file.size + thumb.size + capture_bytes,
       }),
+    )
+    check(
+      reserved !== 'conflict',
+      'Upload conflicts with an existing photo or session.',
+      422,
     )
     check(reserved !== 'deleted', 'Photo was deleted by an administrator.', 410)
     check(

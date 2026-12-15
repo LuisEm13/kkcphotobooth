@@ -1,3 +1,5 @@
+> Historical optimization report. The later guest-upload release requires two additional migrations and matching Edge and frontend updates. Follow the [current rollout instructions](supabase/README.md#upgrade-an-existing-kkc-installation).
+
 # KKC Photo Booth production readiness
 
 14 December 2026 · Baseline commit `a45a9e0` · Local validation

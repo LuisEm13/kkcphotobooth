@@ -13,21 +13,42 @@ import { Head, Field, useURL } from '../components/UI'
 import Print from '../components/Print'
 import { photoKind } from '../lib/gallery'
 import { useBooth } from '../context'
-import { createSession, filters, token } from '../lib/model'
+import { createSession, filters } from '../lib/model'
 import {
   compose,
   decode,
   download,
   encode,
   optimize,
-  thumb,
   originalFile,
   extension,
 } from '../lib/image'
 import { catalog } from '../lib/frames'
 import { atomic, get, remove } from '../lib/store'
-import { cloud, enqueue, notify, sync, progress, getFile } from '../lib/cloud'
+import { saveSession } from '../lib/photos'
+import { cloud, notify, sync, progress, getFile } from '../lib/cloud'
 export const photoLink = (token) => location.origin + '/download/share#' + token
+export function PhotoStatus({ photo }) {
+  const [, redraw] = useState(0)
+  useEffect(() => {
+    if (!['Pending Sync', 'Upload Failed'].includes(photo.status)) return
+    const update = () => redraw((n) => n + 1)
+    window.addEventListener('progress', update)
+    return () => window.removeEventListener('progress', update)
+  }, [photo.status])
+  const percent = progress.get(photo.id)
+  if (percent != null) return <span role="status">Uploading · {percent}%</span>
+  return (
+    <span role="status">
+      {{
+        'Pending Sync': 'Pending',
+        'Upload Failed': 'Failed',
+        Uploaded: 'Synced',
+      }[photo.status] || photo.status}
+      {photo.error && ' · ' + photo.error}
+    </span>
+  )
+}
 export function Share({ p }) {
   const { online, report } = useBooth()
   const [, redraw] = useState(0)
@@ -72,7 +93,9 @@ export function Share({ p }) {
           ? 'Link unavailable. Ask the organizer to renew it.'
           : p.status)}
       {p.status !== 'Uploaded' && (
-        <button onClick={() => sync(true).catch(report)}>Retry upload</button>
+        <button onClick={() => sync(true, true).catch(report)}>
+          Retry upload
+        </button>
       )}
     </div>
   )
@@ -111,10 +134,7 @@ function Review() {
     guard = useRef(false)
   const canDownload = f.raw ? s.downloadRaw : s.downloadFramed
   const canShare =
-    trusted &&
-    cloud &&
-    canDownload &&
-    (f.raw ? s.uploadRaw : s.saveFramed && s.upload)
+    cloud && canDownload && (f.raw ? s.uploadRaw : s.saveFramed && s.upload)
   useEffect(() => {
     let cancelled = false
     setFile(null)
@@ -155,53 +175,7 @@ function Review() {
     setBusy(true)
     try {
       if (!d.saved) {
-        const entries = []
-        const originalIds = []
-        const savePhoto = async (id, image, source, original, index) => {
-          const upload = cloud && (original ? s.uploadRaw : s.upload)
-          const thumbnail = await thumb(source)
-          const photo = {
-            id,
-            original,
-            photoType: original ? 'raw' : 'framed',
-            frameName: f.name,
-            session: d.id,
-            index,
-            name:
-              original && !f.raw
-                ? 'Original ' + (index + 1) + ' · ' + f.name.slice(0, 100)
-                : f.name,
-            frameId: f.id,
-            count: original ? 1 : f.slots.length,
-            created: d.created,
-            size: image.size,
-            width: source.naturalWidth || source.width,
-            height: source.naturalHeight || source.height,
-            thumb: thumbnail,
-            thumbSize: thumbnail.size,
-            status: upload ? 'Pending Sync' : 'Local only',
-            token: token(),
-            days: s.days,
-            keepOriginal: original && s.saveRaw,
-            shareable: original ? s.downloadRaw : s.downloadFramed,
-          }
-          entries.push(['files', id, image], ['photos', id, photo])
-          if (upload) entries.push(enqueue('upload', id))
-        }
-        if (trusted && !f.raw && s.saveFramed)
-          await savePhoto(d.id, file, result, false)
-        if (trusted && (s.saveRaw || (cloud && s.uploadRaw))) {
-          for (const [index, shot] of d.shots
-            .slice(0, f.slots.length)
-            .entries()) {
-            const id = f.raw ? d.id : crypto.randomUUID()
-            const source = f.raw ? result : await decode(shot)
-            await savePhoto(id, shot, source, true, index)
-            if (!f.raw) originalIds.push(id)
-          }
-        }
-        const saved = { ...d, saved: true, originalIds }
-        await atomic([...entries, ['drafts', d.id, saved]])
+        const saved = await saveSession(d, s, cloud || trusted, file, result)
         change(saved, { alreadySaved: true })
         notify()
         sync().catch(report)
@@ -355,9 +329,25 @@ function Review() {
                 )}
               </button>
               <small>Finish, download or print to complete this session.</small>
+              {cloud &&
+                (s.uploadRaw || (!f.raw && s.saveFramed && s.upload)) && (
+                  <small>
+                    Completed photos sync to the private event gallery.
+                  </small>
+                )}
             </>
           ) : (
             <>
+              {(cloud || trusted) && (
+                <div className="stack" aria-label="Upload status">
+                  {[p, ...originals].filter(Boolean).map((photo) => (
+                    <small key={photo.id}>
+                      {photo.original ? 'Raw ' + (photo.index + 1) : 'Framed'} ·{' '}
+                      <PhotoStatus photo={photo} />
+                    </small>
+                  ))}
+                </div>
+              )}
               {canDownload && p && <Share p={p} />}
               {s.downloadRaw &&
                 s.uploadRaw &&
@@ -418,11 +408,8 @@ function Review() {
           >
             <Camera /> Start New Session
           </button>
-          {!trusted && canDownload && (
-            <small>
-              Download a copy before leaving this device. Cloud sharing is
-              available at the event station.
-            </small>
+          {!cloud && !trusted && canDownload && (
+            <small>Download a copy before leaving this device.</small>
           )}
         </aside>
       </div>

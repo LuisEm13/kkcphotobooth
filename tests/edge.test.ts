@@ -29,9 +29,12 @@ const deviceDigest = await hash(device)
 let photo: Record<string, string> | undefined
 let permissions = ['manage', 'upload']
 let allow = true
+let blockedWindow = ''
 let adminRecord: Record<string, string> | undefined
 let session = ''
 const sessions = new Set<string>()
+let galleryReads = 0
+let adminWrites = 0
 let uploadRaw = false
 let downloadRaw = true
 const uploads: string[] = []
@@ -45,9 +48,15 @@ globalThis.fetch = async (input, init) => {
   const url = new URL(req.url),
     path = url.pathname
   assert.equal(url.hostname, 'project.invalid')
-  if (path.endsWith('rpc/kkc_rate')) return json(allow)
-  if (path.endsWith('booth_revision')) return json({ version: 'test-revision' })
-  if (path.endsWith('rpc/kkc_reserve_photo')) return json('reserved')
+  if (path.endsWith('rpc/kkc_rate')) {
+    const { k, ceiling } = await req.json()
+    if (k.startsWith('uploads-ip-')) assert.equal(ceiling, 40)
+    if (k === 'uploads-global') assert.equal(ceiling, 120)
+    return json(allow && !(blockedWindow && k.startsWith(blockedWindow)))
+  }
+  if (path.endsWith('booth_revision'))
+    return json({ version: 'test-revision', gallery_version: 'gallery-test' })
+  if (path.endsWith('rpc/kkc_reserve_guest_photo')) return json('reserved')
   if (path.endsWith('rpc/kkc_start_admin')) {
     const { session_hash, expected } = await req.json()
     if (adminRecord?.digest !== expected) return json(false)
@@ -63,6 +72,7 @@ globalThis.fetch = async (input, init) => {
     return json(true)
   }
   if (path.endsWith('admin_sessions')) {
+    if (req.method === 'PATCH') adminWrites++
     const key = url.searchParams.get('token_hash')?.slice(3) || ''
     if (req.method === 'DELETE') {
       sessions.delete(key)
@@ -147,6 +157,10 @@ globalThis.fetch = async (input, init) => {
       photo = await req.json()
       return json({})
     }
+    if (url.searchParams.get('select')?.includes('photo_sessions!inner')) {
+      galleryReads++
+      return json([{ ...photo, photo_sessions: { photo_count: 1 } }])
+    }
     const query = url.searchParams.get('download_token_hash')
     return json(
       photo &&
@@ -213,7 +227,6 @@ Deno.test(
   async () => {
     for (const action of [
       'file',
-      'upload',
       'gallery',
       'exportFiles',
       'thumbnails',
@@ -223,7 +236,7 @@ Deno.test(
       'frame',
       'removeFrame',
     ])
-      assert.equal((await call(action)).status, action === 'upload' ? 401 : 403)
+      assert.equal((await call(action)).status, 403)
     assert.equal((await call('gallery', {}, {}, 'b'.repeat(64))).status, 403)
     assert.equal((await call('public', {}, {}, '', 'invalid')).status, 403)
     permissions = ['upload']
@@ -234,6 +247,64 @@ Deno.test(
     allow = true
   },
 )
+Deno.test(
+  'guest uploads have separate IP, global, body and photo limits before storage',
+  async () => {
+    const before = uploads.length
+    for (const window of ['uploads-ip-', 'uploads-global']) {
+      blockedWindow = window
+      assert.equal((await call('upload')).status, 429)
+    }
+    blockedWindow = 'large-'
+    const data = {
+      id: crypto.randomUUID(),
+      frameId,
+      count: 1,
+      token,
+      sessionKey: '8'.repeat(64),
+      name: 'Test',
+      width: 120,
+      height: 120,
+      size: jpg.size,
+      created: Date.now(),
+    }
+    const large = new Blob([new Uint8Array(65536)], { type: 'image/jpeg' })
+    assert.equal(
+      (await call('upload', data, { photo: large, thumb: jpg })).status,
+      429,
+    )
+    blockedWindow = ''
+    const oversize = new Blob([new Uint8Array(12000001)], {
+      type: 'image/jpeg',
+    })
+    assert.equal(
+      (await call('upload', data, { photo: oversize, thumb: jpg })).status,
+      400,
+    )
+    assert.equal(
+      (
+        await call(
+          'upload',
+          { ...data, sessionKey: '' },
+          { photo: jpg, thumb: jpg },
+        )
+      ).status,
+      400,
+    )
+    assert.equal(
+      (
+        await call(
+          'upload',
+          { ...data, token: data.sessionKey },
+          { photo: jpg, thumb: jpg },
+        )
+      ).status,
+      400,
+    )
+    assert.equal(uploads.length, before)
+  },
+)
+
 Deno.test(
   'only active artwork is published, valid PNG uploads accepted, mislabeled images rejected',
   async () => {
@@ -352,9 +423,21 @@ Deno.test(
       size: jpg.size,
       token,
       captureCount: 1,
+      sessionKey: '8'.repeat(64),
     }
     const files = { photo: jpg, thumb: jpg, capture0: jpg }
-    assert.equal((await call('upload', data, files, device)).status, 200)
+    const admin = session
+    session = ''
+    assert.equal(
+      (await call('upload', data, { ...files, extra: jpg })).status,
+      400,
+    )
+    assert.equal(
+      (await call('upload', data, { ...files, photo: png })).status,
+      400,
+    )
+    assert.equal((await call('upload', data, files)).status, 200)
+    session = admin
     assert.equal(photo?.download_token_hash, await hash(token))
     assert.equal(photo?.capture_bytes, jpg.size)
     assert.equal((await call('upload', data, files, device)).status, 200)
@@ -388,6 +471,7 @@ Deno.test(
       id: crypto.randomUUID(),
       frameId: '00000000-0000-4000-8000-00000000000e',
       name: 'Original',
+      sessionKey: '8'.repeat(64),
       index: 0,
       original: true,
       session: id,
@@ -401,7 +485,10 @@ Deno.test(
     const files = { photo: png, thumb: jpg }
     assert.equal((await call('upload', raw, files, device)).status, 409)
     uploadRaw = true
-    assert.equal((await call('upload', raw, files, device)).status, 200)
+    const admin = session
+    session = ''
+    assert.equal((await call('upload', raw, files)).status, 200)
+    session = admin
     assert.equal(photo?.photo_type, 'raw')
     assert.equal(photo?.session_id, id)
     const thumbs = await call('thumbnails', { ids: [raw.id] })
@@ -445,12 +532,24 @@ Deno.test(
     assert.equal((await call('adminCheck')).status, 403)
     session = second
     assert.equal((await call('adminCheck')).status, 200)
-    assert.equal((await call('upload')).status, 401)
+    assert.equal((await call('upload')).status, 400)
     assert.equal((await call('exportFiles', { ids: ['/invalid'] })).status, 400)
     assert.equal(
       (await call('exportFiles', { ids: Array(17).fill(id) })).status,
       400,
     )
+    const before = adminWrites
+    const gallery = await (await call('gallery')).json()
+    assert.equal(gallery.revision, 'gallery-test')
+    assert.equal(gallery.items[0].id, photo?.id)
+    assert.equal(gallery.items[0].photoType, 'raw')
+    assert.equal(gallery.items[0].download_token_hash, undefined)
+    assert.deepEqual(
+      await (await call('gallery', { revision: gallery.revision })).json(),
+      { unchanged: true },
+    )
+    assert.equal(galleryReads, 1)
+    assert.equal(adminWrites, before)
     const exports = await (
       await call('exportFiles', { ids: [photo?.id] })
     ).json()

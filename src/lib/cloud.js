@@ -1,14 +1,15 @@
 import {
   settleJob,
+  sessionProof,
   get,
   put,
-  remove,
+  forgetCredential,
   atomic,
   list,
   credential,
   protect,
 } from './store'
-import { defaults, isDefaultLayout } from './model'
+import { defaults, isDefaultLayout, token } from './model'
 import { isBundled, migrateLocalFrame } from './frames'
 import { check, frameBlob, originalFile } from './image'
 const url = import.meta.env.VITE_SUPABASE_URL?.trim().replace(/\/$/, ''),
@@ -102,7 +103,6 @@ export async function api(action, data = {}, files = {}, progress) {
       ? adminToken
       : ''
   const needsStation =
-    action === 'upload' ||
     action === 'verify' ||
     (action === 'config' && !admin) ||
     (action === 'adminUnlock' && data.setup && !data.invite)
@@ -118,7 +118,7 @@ export async function api(action, data = {}, files = {}, progress) {
     if (progress)
       req.upload.onprogress = (e) =>
         e.lengthComputable && progress(Math.floor((99 * e.loaded) / e.total))
-    req.onload = () => {
+    req.onload = async () => {
       if (req.status >= 200 && req.status < 300 && req.response)
         return resolve(req.response)
       if (
@@ -130,9 +130,19 @@ export async function api(action, data = {}, files = {}, progress) {
         setAdminToken('')
         window.dispatchEvent(new Event('admin-lock'))
       }
-      if (req.status === 401 && secret && !admin) {
-        remove('device')
-        window.dispatchEvent(new Event('revoked'))
+      if (
+        secret &&
+        !admin &&
+        (req.status === 401 ||
+          (req.status === 403 && req.response?.error === 'Permission denied.'))
+      ) {
+        // A response from the previous station must not revoke a new pairing.
+        try {
+          if (await forgetCredential(secret))
+            window.dispatchEvent(new Event('revoked'))
+        } catch (e) {
+          return reject(e)
+        }
       }
       reject(
         Object.assign(
@@ -152,6 +162,8 @@ export async function api(action, data = {}, files = {}, progress) {
 export async function pair(code) {
   if (cloud) {
     const { credential, expires } = await api('pair', { code })
+    if (!credential || !(Date.parse(expires) > Date.now()))
+      throw Error('Could not verify the new device credential.')
     await protect(credential, expires)
   } else if (
     import.meta.env.DEV &&
@@ -252,20 +264,30 @@ export async function loadConfig(trusted, report, known) {
 }
 // Remote metadata stays in memory for this unlocked view, never in a
 // visiting administrator's IndexedDB. Local files and jobs are independent.
-export async function refreshGallery() {
+export async function refreshGallery(known) {
   const remote = []
+  let revision
   const session = adminToken
   let after = null
   do {
-    const { items, thumbnails } = await api('gallery', { after })
     if (!session || session !== adminToken) throw Error('Management locked.')
+    const result = await api('gallery', {
+      after,
+      revision: after ? undefined : known,
+    })
+    if (session !== adminToken) throw Error('Management locked.')
+    if (!after && known && result.unchanged) return null
+    if (!after) revision = result.revision
+    const { items, thumbnails } = result
+    if (!Array.isArray(items))
+      throw Error('Invalid gallery response. Will retry.')
     supportsThumbnails = !!thumbnails
     if (items.length === 200 && after === items.at(-1).id)
       throw Error('Gallery page did not advance. Retry.')
     remote.push(...items)
     after = items.length === 200 ? items.at(-1).id : null
   } while (after)
-  return remote
+  return { rows: remote, revision }
 }
 export async function getFile(p, small = false) {
   const file = small ? p.thumb : await get(p.id, 'files')
@@ -325,6 +347,14 @@ async function processJob(job, settings) {
         { status: 403 },
       )
     const { thumb, ...data } = p
+    data.sessionKey = await sessionProof(p.session || id, token)
+    if (!p.guestUpload && p.session) {
+      const sibling = (await list('photos')).find(
+        (row) =>
+          row.session === p.session && row.status === 'Uploaded' && row.token,
+      )
+      if (sibling) data.legacyToken = sibling.token
+    }
     const local = await get(id, 'files')
     // Keep the source PNG byte-for-byte in IndexedDB. Encode only the
     // full-resolution upload copy, without composing, cropping or filtering.
@@ -421,23 +451,21 @@ async function processJob(job, settings) {
     await api(action, { id })
 }
 let working
-export function sync(force = false) {
-  if (working) return working.then(() => sync(force))
+export function sync(force = false, uploadsOnly = false) {
+  if (working) return working.then(() => sync(force, uploadsOnly))
   if (!cloud || !navigator.onLine) return Promise.resolve()
   const run = async () => {
     const pending = await list('queue')
     if (!pending.length) return
-    const canUpload =
-      pending.some((j) => j.action === 'upload') && !!(await credential())
-    if (!canUpload && !adminToken) return
     const settings = (await get('config'))?.settings || defaults
     const quotaBlocked = pending.some((j) => j.quotaBlocked)
     // One snapshot per pass, recheck the revision before processing each key.
     // New jobs trigger another pass. Don't clone a whole queue per photo.
     for (const candidate of pending.sort((a, b) => a.time - b.time)) {
       if (!navigator.onLine) break
+      if (uploadsOnly && candidate.action !== 'upload') continue
       if (candidate.conflict) continue
-      if (candidate.action === 'upload' ? !canUpload : !adminToken) continue
+      if (candidate.action !== 'upload' && !adminToken) continue
       if (candidate.action === 'upload' && !force && quotaBlocked) continue
       if (
         !force &&
@@ -455,12 +483,15 @@ export function sync(force = false) {
       try {
         await processJob(job, settings)
         await settleJob(job)
+        if (job.action === 'upload' || job.action === 'delete')
+          window.dispatchEvent(new Event('gallery-changed'))
       } catch (e) {
         const attempts = (job.attempts || 0) + 1
         await settleJob(job, {
           ...job,
           error: e.message,
           attempts,
+          httpStatus: e.status,
           conflict: e.status === 412,
           quotaBlocked: e.status === 507 && job.action === 'upload',
           paused: [400, 401, 403, 404, 410, 412, 413, 415, 422, 507].includes(

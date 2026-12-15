@@ -483,7 +483,7 @@ test('simulated cloud pairs, queues offline, resumes once, and renders a QR down
         frames: [],
       }
     if (action === 'upload') {
-      expect(req.headers()['x-device']).toBe('b'.repeat(64))
+      expect(req.headers()['x-device']).toBeUndefined()
       uploads++
       token = data.token
       expect(req.headers().apikey).toBe('sb_publishable_test')

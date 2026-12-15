@@ -29,7 +29,11 @@ async function mock(page, respond) {
       req.headers(),
       form,
     )
-    await route.fulfill({ headers, json: json || {} })
+    await route.fulfill({
+      headers,
+      status: json?.httpStatus || 200,
+      json: json || {},
+    })
   })
 }
 test('unpaired phone unlocks management, edits shared settings, browses linked originals, exports and deletes one photo', async ({
@@ -77,7 +81,7 @@ test('unpaired phone unlocks management, edits shared settings, browses linked o
   })
   await page.goto(origin + '/settings')
   await unlock(page)
-  await expect(page.getByText(/management access only/)).toBeVisible()
+  await expect(page.getByText(/Any browser can upload/)).toBeVisible()
   await page.getByLabel('Event name').fill('Remote Christmas')
   await button(page, 'Save Settings').click()
   await expect.poll(() => shared.event).toBe('Remote Christmas')
@@ -212,7 +216,7 @@ test('three-shot offline strip keeps three lossless captures, syncs 4 distinct f
         frames: [],
       }
     if (action === 'upload') {
-      expect(headers['x-device']).toBe('b'.repeat(64))
+      expect(headers['x-device']).toBeUndefined()
       expect(headers['x-admin']).toBeUndefined()
       const uploaded = await sharp(
         Buffer.from(await form.get('photo').arrayBuffer()),
@@ -310,14 +314,11 @@ test('activity resets the idle timeout but polling does not', async ({
   await expect.poll(() => locks).toBe(1)
 })
 
-test('station authorization and password changes are separate controls on an unpaired tablet', async ({
+test('password rotation remains protected on a tablet without device registration', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 768, height: 1024 })
-  const station = crypto.randomUUID()
-  let revoked = false,
-    invited = false,
-    rotated = false
+  let rotated = false
   await mock(page, (action, data, headers) => {
     expect(headers['x-device']).toBeUndefined()
     if (action === 'adminStatus') return { setup: false }
@@ -325,17 +326,6 @@ test('station authorization and password changes are separate controls on an unp
     if (['config', 'public'].includes(action))
       return { settings: {}, frames: [] }
     expect(headers['x-admin']).toBe('a'.repeat(64))
-    if (action === 'devices')
-      return {
-        devices: [
-          { id: station, device_name: 'West desk', expires_at: '2027-01-01' },
-        ],
-      }
-    if (action === 'invite') {
-      invited = data.name === 'North desk'
-      return { code: 'c'.repeat(64) }
-    }
-    if (action === 'revoke') revoked = data.id === station
     if (action === 'changePassword')
       rotated = !!data.current && data.current !== data.password
   })
@@ -343,15 +333,8 @@ test('station authorization and password changes are separate controls on an unp
   await unlock(page)
   expect(await page.evaluate(() => document.body.scrollWidth)).toBe(768)
   page.on('dialog', (d) => d.accept())
-  await page.getByLabel('Station name').fill('North desk')
-  await button(page, 'Create one-time station link').click()
-  await expect(page.getByLabel(/Private station link/)).toHaveValue(
-    origin + '/#setup=' + 'c'.repeat(64),
-  )
-  expect(invited).toBe(true)
-  await button(page, 'Revoke').click()
-  await expect(page.getByText('West desk')).toHaveCount(0)
-  expect(revoked).toBe(true)
+  await expect(page.getByLabel('Station name')).toHaveCount(0)
+  await expect(button(page, 'Authorize this device')).toHaveCount(0)
   await page
     .getByLabel('Current password', { exact: true })
     .fill('test-only-kkc-operator')
@@ -432,4 +415,228 @@ test('501 remote photos use paged metadata, batched thumbnails and cached links'
     batches.flat().length,
     'visible thumbnails',
   )
+})
+
+async function capture(page, framed = false) {
+  await page.goto(origin)
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await (await import('/src/lib/store.js')).get('config'))?.settings
+            .countdown,
+      ),
+    )
+    .toBe(1)
+  await button(page, 'Start Photo Booth').click()
+  await page
+    .locator(framed ? '.tile:not(.raw-tile)' : '.raw-tile')
+    .first()
+    .click()
+  await button(page, 'Continue').click()
+  await button(page, 'Take Photo').click()
+  await expect(page.getByAltText('Final photo')).toBeVisible()
+  await button(page, 'Finish & get QR code').click()
+}
+
+test('two guest browsers exchange raw and framed photos, resume offline, and poll without refreshing', async ({
+  browser,
+  page: a,
+}) => {
+  test.setTimeout(120000)
+  const b = await browser.newPage()
+  const expires = new Date(Date.now() + 3600000).toISOString()
+  const rows = new Map(),
+    objects = new Map()
+  let unchanged = 0
+  for (const [i, page] of [a, b].entries()) {
+    const admin = (i ? 'c' : 'd').repeat(64)
+    await page.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia =
+        navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices, {
+          video: { width: 640, height: 480 },
+        })
+      const interval = window.setInterval
+      window.setInterval = (fn, ms, ...args) =>
+        interval(fn, ms === 20000 ? 750 : ms, ...args)
+    })
+    await mock(page, async (action, d, h, form) => {
+      if (action === 'adminStatus') return { setup: false }
+      if (action === 'adminUnlock') {
+        expect(d.password).toBe('test-only-kkc-operator')
+        return { session: admin }
+      }
+      if (action === 'public' || action === 'config')
+        return {
+          settings: {
+            countdown: 1,
+            allowFilters: false,
+            uploadRaw: true,
+            upload: true,
+          },
+          frames: [],
+        }
+      if (action === 'upload') {
+        expect(h['x-device']).toBeUndefined()
+        expect(h['x-admin']).toBeUndefined()
+        expect(d.sessionKey).toMatch(/^[a-f0-9]{64}$/)
+        for (const p of rows.values())
+          expect(d.sessionKey === p.sessionKey).toBe(d.session === p.session)
+        expect(rows.has(d.id)).toBe(false)
+        const file = Buffer.from(await form.get('photo').arrayBuffer())
+        const thumb = Buffer.from(await form.get('thumb').arrayBuffer())
+        expect(await sharp(file).metadata()).toMatchObject({
+          width: d.width,
+          height: d.height,
+          format: 'jpeg',
+        })
+        expect((await sharp(thumb).metadata()).width).toBeLessThanOrEqual(380)
+        objects.set(d.id, file)
+        objects.set(d.id + '.thumb', thumb)
+        rows.set(d.id, { ...d, token: undefined, status: 'Uploaded', expires })
+        return { expires }
+      }
+      expect(h['x-admin']).toBe(admin)
+      if (action === 'gallery') {
+        const revision = 'rev' + rows.size
+        if (d.revision === revision) {
+          unchanged++
+          return { unchanged: true }
+        }
+        return { revision, items: [...rows.values()] }
+      }
+      if (action === 'file') {
+        expect(objects.has(d.id + (d.small ? '.thumb' : ''))).toBe(true)
+        return { url: 'https://kkc.invalid/' + d.id }
+      }
+    })
+  }
+  for (const [from, to, total] of [
+    [a, b, 3],
+    [b, a, 6],
+  ]) {
+    await to.goto(origin + '/gallery')
+    await unlock(to)
+    await expect(button(to, 'All Photos ' + (total - 3))).toBeVisible()
+    await capture(from)
+    await expect(from.getByText('Scan to download').first()).toBeVisible()
+    await capture(from, true)
+    await expect(
+      from
+        .locator('[aria-label="Upload status"] small')
+        .filter({ hasText: 'Synced' }),
+    ).toHaveCount(2)
+    await expect(button(to, 'All Photos ' + total)).toBeVisible()
+    await button(to, 'Raw Photos ' + (total * 2) / 3).click()
+    await expect(to.locator('article')).toHaveCount((total * 2) / 3)
+    await button(to, 'Framed Photos ' + total / 3).click()
+    await expect(to.locator('article')).toHaveCount(total / 3)
+    const downloaded = to.waitForEvent('download')
+    await to.getByTitle('Download photo').first().click()
+    await downloaded
+    expect(objects.size).toBe(total * 2)
+  }
+  // Stay in the same document so the dev server's lazy preview module
+  // is already loaded, just as it is in the installed production PWA.
+  await button(b, 'Start New Session').click()
+  await b.locator('.raw-tile').click()
+  await button(b, 'Continue').click()
+  await expect(button(b, 'Take Photo')).toBeEnabled()
+  await b.context().setOffline(true)
+  await button(b, 'Take Photo').click()
+  await expect(b.getByAltText('Final photo')).toBeVisible({ timeout: 20000 })
+  await button(b, 'Finish & get QR code').click()
+  await expect(b.locator('[aria-label="Upload status"]')).toContainText(
+    'Pending',
+  )
+  expect(rows.size).toBe(6)
+  await b.context().setOffline(false)
+  await expect(button(a, 'All Photos 7')).toBeVisible()
+  await expect(button(a, 'Raw Photos 5')).toBeVisible()
+  expect(objects.size).toBe(14)
+  expect(unchanged).toBeGreaterThan(0)
+  await b.close()
+})
+
+test('guest upload survives a 500 and reload, then legacy pending work and approved local-only photos sync once', async ({
+  page,
+}) => {
+  const expires = new Date(Date.now() + 3600000).toISOString()
+  const attempts = [],
+    rows = new Map()
+  let fail = true
+  await mock(page, (action, d, h) => {
+    if (action === 'config' || action === 'public')
+      return {
+        settings: { countdown: 1, allowFilters: false, uploadRaw: true },
+        frames: [],
+      }
+    if (action === 'adminStatus') return { setup: false }
+    if (action === 'adminUnlock') return { session: 'd'.repeat(64) }
+    if (action === 'gallery') return { items: [...rows.values()] }
+    if (action === 'upload') {
+      expect(h['x-admin']).toBeUndefined()
+      expect(h['x-device']).toBeUndefined()
+      attempts.push(d)
+      if (fail) return { httpStatus: 500, error: 'Temporary storage failure' }
+      rows.set(d.id, { ...d, status: 'Uploaded', expires })
+      return { expires }
+    }
+  })
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia =
+      navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices, {
+        video: { width: 640, height: 480 },
+      })
+  })
+  await capture(page)
+  await expect(page.locator('[aria-label="Upload status"]')).toContainText(
+    'Failed',
+  )
+  fail = false
+  await page.evaluate(async () => {
+    const { list, put, get, atomic } = await import('/src/lib/store.js')
+    const [job] = await list('queue')
+    await put(job.key, { ...job, next: Date.now() - 1 }, 'queue')
+    const [p] = await list('photos')
+    const file = await get(p.id, 'files')
+    for (const status of ['Pending Sync', 'Local only', 'Upload Failed']) {
+      const id = crypto.randomUUID()
+      await atomic([
+        ['photos', id, { ...p, id, session: id, status }],
+        ['files', id, file],
+      ])
+      if (status === 'Upload Failed') {
+        const key = 'upload:' + id
+        await put(
+          key,
+          {
+            ...job,
+            id,
+            key,
+            paused: true,
+            error: 'Station provisioning required.',
+            httpStatus: undefined,
+          },
+          'queue',
+        )
+      }
+    }
+  })
+  await page.reload()
+  await expect.poll(() => rows.size).toBe(3)
+  const repeat = attempts.filter((p) => p.id === attempts[0].id)
+  expect(repeat).toHaveLength(2)
+  expect(repeat[1].sessionKey).toBe(repeat[0].sessionKey)
+  expect(repeat[1].token).toBe(repeat[0].token)
+  await page.goto(origin + '/gallery')
+  await unlock(page)
+  await expect(button(page, 'All Photos 3')).toBeVisible()
+  await expect(button(page, 'On this device only (1)')).toBeVisible()
+  page.once('dialog', (dialog) => dialog.accept())
+  await button(page, 'Sync Pending Photos').click()
+  await expect(button(page, 'All Photos 4')).toBeVisible()
+  await button(page, 'Sync Pending Photos').click()
+  await expect(button(page, 'Sync Pending Photos')).toBeEnabled()
+  expect(attempts).toHaveLength(5)
 })

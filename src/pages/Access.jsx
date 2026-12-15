@@ -1,20 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useBooth } from '../context'
 import { api, cloud } from '../lib/cloud'
 
 export default function Access() {
-  const { online, trusted, tell, report } = useBooth()
-  const [devices, setDevices] = useState([]),
-    [link, setLink] = useState(''),
-    [busy, setBusy] = useState(false)
-  const available = cloud && online
-  useEffect(() => {
-    if (!available) return
-    api('devices')
-      .then(({ devices }) => setDevices(devices || []))
-      .catch(report)
-  }, [available, report])
-  if (!available) return null
+  const { online, tell, report } = useBooth()
+  const [busy, setBusy] = useState(false)
+  if (!cloud || !online) return null
   async function run(fn) {
     setBusy(true)
     try {
@@ -42,95 +33,15 @@ export default function Access() {
       tell('Password updated. Unlock again on each device.')
     })
   }
-  function invite(event) {
-    event.preventDefault()
-    const name = new FormData(event.currentTarget).get('name')
-    run(async () => {
-      const { code } = await api('invite', { name })
-      setLink(location.origin + '/#setup=' + code)
-    })
-  }
   return (
     <>
       <section className="panel stack">
-        <h3>Trusted photobooth devices</h3>
+        <h3>Photo uploads</h3>
         <p>
-          {trusted
-            ? 'This browser is a trusted upload station.'
-            : 'This browser has management access only.'}{' '}
-          Pair only the devices that should save guest sessions and
-          automatically upload photos.
+          Any browser can upload completed sessions. Use Storage settings above
+          to choose what is saved. The gallery and all management controls
+          require the shared administrator password.
         </p>
-        <form className="station-form" onSubmit={invite}>
-          <label>
-            Station name
-            <input name="name" maxLength={80} required />
-          </label>
-          <button disabled={busy}>Create one-time station link</button>
-        </form>
-        {link && (
-          <div className="stack">
-            <label>
-              Private station link · valid for 10 minutes
-              <input value={link} readOnly onFocus={(e) => e.target.select()} />
-            </label>
-            <div className="row">
-              <button
-                onClick={() =>
-                  navigator.clipboard
-                    .writeText(link)
-                    .then(() => tell('Station link copied.'))
-                    .catch(report)
-                }
-              >
-                Copy station link
-              </button>
-              <button onClick={() => setLink('')}>Hide link</button>
-            </div>
-          </div>
-        )}
-        <button
-          className="self-start"
-          disabled={busy}
-          onClick={() =>
-            run(async () => setDevices((await api('devices')).devices || []))
-          }
-        >
-          Refresh devices
-        </button>
-        {devices.map((d) => (
-          <div className="row station-record" key={d.id}>
-            <span>
-              <b>{d.device_name}</b> · expires{' '}
-              {new Date(d.expires_at).toLocaleDateString()}
-              <br />
-              <small>
-                Last active{' '}
-                {d.last_used_at
-                  ? new Date(d.last_used_at).toLocaleString()
-                  : 'Never'}
-              </small>
-            </span>
-            <button
-              className="danger"
-              disabled={busy}
-              onClick={() => {
-                if (
-                  confirm(
-                    'Revoke photo upload access for ' + d.device_name + '?',
-                  )
-                )
-                  run(async () => {
-                    await api('revoke', { id: d.id })
-                    setDevices((old) => old.filter((x) => x.id !== d.id))
-                    if (trusted) await api('verify')
-                  })
-              }}
-            >
-              Revoke
-            </button>
-          </div>
-        ))}
       </section>
       <form className="panel stack" onSubmit={changePassword}>
         <h3>Administrator password</h3>

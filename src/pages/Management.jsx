@@ -19,15 +19,7 @@ import {
 } from 'lucide-react'
 import { useBooth } from '../context'
 import { Field, useURL } from '../components/UI'
-import {
-  settleJob,
-  fileKeys,
-  list,
-  get,
-  put,
-  remove,
-  atomic,
-} from '../lib/store'
+import { settleJob, fileKeys, list, get, put, remove } from '../lib/store'
 import {
   api,
   cloud,
@@ -37,7 +29,6 @@ import {
   refreshGallery,
   notify,
   sync,
-  enqueue,
 } from '../lib/cloud'
 import {
   frameLabel,
@@ -48,7 +39,8 @@ import {
 } from '../lib/gallery'
 import { bytes, token } from '../lib/model'
 import { download, extension } from '../lib/image'
-import { GalleryPhoto, photoLink } from './Preview'
+import { recoverPhotos } from '../lib/photos'
+import { GalleryPhoto, photoLink, PhotoStatus } from './Preview'
 import AdminGate from '../components/AdminGate'
 import Access from './Access'
 import SettingsPage from './Settings'
@@ -134,7 +126,7 @@ export default function Management() {
         {!full && import.meta.env.DEV && (
           <p className="max-w-lg">
             {cloud
-              ? 'This browser needs a Supabase station invite. For local settings only, stop the dev server and run npm run station.'
+              ? 'Connect to verify administrator access.'
               : 'Open the latest one-time Settings link from the npm run station terminal in this browser. If it was already used in another profile, restart the station for a new link.'}
           </p>
         )}
@@ -209,10 +201,10 @@ export default function Management() {
     </AdminGate>
   )
 }
-function metrics(photos, frames, s) {
+function metrics(photos, frames, s, local) {
   const uploaded = photos.filter((p) => p.status === 'Uploaded'),
-    pending = photos.filter((p) => p.status === 'Pending Sync'),
-    failed = photos.filter((p) => p.status === 'Upload Failed')
+    pending = local.filter((p) => p.status === 'Pending Sync'),
+    failed = local.filter((p) => p.status === 'Upload Failed')
   const { counts, storage } = photoStats(photos)
   const photoBytes = storage.raw + storage.framed + storage.unknown,
     frameBytes = cloud
@@ -256,7 +248,7 @@ function metrics(photos, frames, s) {
       'Average file size': bytes(average),
       'Estimated photos remaining': average ? Math.floor(left / average) : '—',
       'Pending Uploads': pending.length,
-      'Local only': photos.filter((p) => p.status === 'Local only').length,
+      'Local only': local.filter((p) => p.status === 'Local only').length,
     },
   }
 }
@@ -300,16 +292,29 @@ function Library({ page }) {
   const nav = useNavigate()
   const [local, set] = useState([]),
     [remote, setRemote] = useState([]),
+    [hasCloud, setHasCloud] = useState(false),
+    [cloudError, setCloudError] = useState(''),
+    [deviceOnly, showDevice] = useState(false),
     [missing, setMissing] = useState(new Map()),
     [loading, loadRemote] = useState(false),
     [drafts, setDrafts] = useState([]),
     [busy, work] = useState(''),
     [camera, status] = useState('Checking…'),
     [refresh, update] = useState(0)
-  const photos = useMemo(
+  const merged = useMemo(
     () => mergePhotos(local, remote, missing),
     [local, remote, missing],
   )
+  const central = cloud && online && hasCloud
+  const { shared, localOnly } = useMemo(() => {
+    const ids = new Set(remote.map((p) => p.id))
+    return {
+      shared: merged.filter((p) => ids.has(p.id)),
+      localOnly: merged.filter((p) => !ids.has(p.id)),
+    }
+  }, [merged, remote])
+  const viewingLocal = central && deviceOnly && localOnly.length > 0
+  const photos = !central ? merged : viewingLocal ? localOnly : shared
   useEffect(() => {
     let active = true,
       timer
@@ -327,31 +332,62 @@ function Library({ page }) {
       clearTimeout(timer)
       timer = setTimeout(() => read().catch(report), 120)
     }
-    const initial = read()
+    read().catch(report)
     window.addEventListener('booth-data', load)
+    let revision,
+      interval,
+      debounce,
+      fetching = false,
+      again = false
+    const poll = async (initial = false) => {
+      if (!active || !navigator.onLine || (!initial && document.hidden)) return
+      if (fetching) {
+        again = true
+        return
+      }
+      fetching = true
+      if (initial) loadRemote(true)
+      try {
+        const result = await refreshGallery(revision)
+        if (!active) return
+        setCloudError('')
+        if (!result) return
+        const { rows } = result
+        const present = new Set(rows.map((p) => p.id))
+        const [prior, keys] = await Promise.all([list('photos'), fileKeys()])
+        if (!active) return
+        revision = result.revision
+        setMissing(
+          new Map(
+            prior
+              .filter((p) => p.status === 'Uploaded' && !present.has(p.id))
+              .map((p) => [p.id, keys.has(p.id)]),
+          ),
+        )
+        setRemote(rows)
+        setHasCloud(true)
+      } catch (e) {
+        if (active) setCloudError(e.message)
+      } finally {
+        fetching = false
+        if (active && initial) loadRemote(false)
+        if (active && again) {
+          again = false
+          schedule()
+        }
+      }
+    }
+    function schedule() {
+      clearTimeout(debounce)
+      debounce = setTimeout(() => poll(), 450)
+    }
     if (cloud && online) {
-      loadRemote(true)
-      initial
-        .then(async (prior) => {
-          const rows = await refreshGallery()
-          const present = new Set(rows.map((p) => p.id))
-          const keys = await fileKeys()
-          if (active) {
-            setMissing(
-              new Map(
-                prior
-                  .filter((p) => p.status === 'Uploaded' && !present.has(p.id))
-                  .map((p) => [p.id, keys.has(p.id)]),
-              ),
-            )
-            setRemote(rows)
-          }
-        })
-        .catch(report)
-        .finally(() => {
-          if (active) loadRemote(false)
-        })
-    } else initial.catch(report)
+      poll(true)
+      interval = setInterval(() => poll(), 20000)
+      document.addEventListener('visibilitychange', schedule)
+      window.addEventListener('focus', schedule)
+      window.addEventListener('gallery-changed', schedule)
+    }
     if (page === '/dashboard')
       navigator.mediaDevices
         ?.enumerateDevices()
@@ -366,14 +402,19 @@ function Library({ page }) {
     return () => {
       active = false
       clearTimeout(timer)
+      clearTimeout(debounce)
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', schedule)
+      window.removeEventListener('focus', schedule)
+      window.removeEventListener('gallery-changed', schedule)
       window.removeEventListener('booth-data', load)
     }
   }, [report, online, refresh, page])
   const exporting = useRef(null)
   useEffect(() => () => exporting.current?.abort(), [])
   const { total, capacity, summary, detail } = useMemo(
-    () => metrics(photos, frames, s),
-    [photos, frames, s],
+    () => metrics(central ? remote : merged, frames, s, merged),
+    [central, remote, merged, frames, s],
   )
   const gallery = page === '/gallery',
     storage = page === '/storage',
@@ -426,31 +467,28 @@ function Library({ page }) {
     }
   }
   async function upload() {
+    if (busy) return
+    work('Syncing photos…')
     try {
-      const local = photos.filter(
-        (p) => p.status === 'Local only' && (!p.original || s.uploadRaw),
+      const remaining = await recoverPhotos(s)
+      tell(
+        remaining
+          ? remaining +
+              ' pending or failed uploads. Check this device and Storage settings.'
+          : 'No pending uploads. Photos with upload disabled remain local.',
       )
-      if (
-        local.length &&
-        confirm('Upload ' + local.length + ' local-only photos to Supabase?')
-      ) {
-        for (const p of local)
-          await atomic([
-            ['photos', p.id, { ...p, status: 'Pending Sync' }],
-            enqueue('upload', p.id),
-          ])
-      }
-      notify()
-      await sync(true)
-      tell('Sync finished. Check pending jobs below.')
+      update((n) => n + 1)
     } catch (e) {
       report(e)
+    } finally {
+      work('')
     }
   }
+  const exportItems = photos.length ? photos : localOnly
   const exportAll = (
     <button
-      disabled={!photos.length || !!busy || loading}
-      onClick={() => bulk(photos, 'zip')}
+      disabled={!exportItems.length || !!busy || loading}
+      onClick={() => bulk(exportItems, 'zip')}
     >
       <Download /> Download All Photos · ZIP
     </button>
@@ -458,6 +496,33 @@ function Library({ page }) {
   return (
     <>
       {loading && <p role="status">Refreshing cloud photos…</p>}
+      {cloudError && (
+        <p role="alert">
+          Gallery may be outdated. {cloudError} Retrying automatically.
+        </p>
+      )}
+      {cloud && (
+        <div className="row justify-between">
+          <small>
+            {central
+              ? 'All devices · Cloud totals'
+              : 'This device · Cloud totals unavailable'}
+          </small>
+          {(!s.uploadRaw || !s.upload || !s.saveFramed || !s.sync) && (
+            <Link to="/settings">
+              {!s.uploadRaw
+                ? 'Raw uploads are off.'
+                : 'Automatic sync is incomplete.'}{' '}
+              Review Storage settings
+            </Link>
+          )}
+          {(gallery || storage) && (
+            <button onClick={upload} disabled={!online || !!busy || loading}>
+              <RefreshCw /> Sync Pending Photos
+            </button>
+          )}
+        </div>
+      )}
       <section
         className={
           gallery
@@ -506,11 +571,6 @@ function Library({ page }) {
           </p>
           <div className="row">
             {exportAll}
-            {cloud && (
-              <button onClick={upload} disabled={!online}>
-                Sync local photos
-              </button>
-            )}
             <Link className="btn" to="/gallery">
               Manage photos
             </Link>
@@ -606,8 +666,22 @@ function Library({ page }) {
           )}
         </div>
       )}
+      {!storage && central && localOnly.length > 0 && (
+        <div className="row">
+          <button
+            aria-pressed={!viewingLocal}
+            onClick={() => showDevice(false)}
+          >
+            Cloud gallery ({shared.length})
+          </button>
+          <button aria-pressed={viewingLocal} onClick={() => showDevice(true)}>
+            On this device only ({localOnly.length})
+          </button>
+        </div>
+      )}
       {!storage && (
         <Gallery
+          key={viewingLocal ? 'local' : 'gallery'}
           {...{
             photos,
             bulk,
@@ -865,8 +939,7 @@ function Gallery({
               </small>
               <div className="row upload-status">
                 {p.status === 'Uploaded' && <Check />}
-                {p.status === 'Uploaded' ? 'Synced' : p.status}
-                {p.error && <small>{p.error}</small>}
+                <PhotoStatus photo={p} />
               </div>
               {gallery && (
                 <div className="row photo-actions">

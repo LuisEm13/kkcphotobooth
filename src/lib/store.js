@@ -13,7 +13,7 @@ export const put = async (key, value, store = 'app') =>
   (await db).put(store, value, key)
 export const remove = async (key, store = 'app') =>
   (await db).delete(store, key)
-export async function atomic(entries) {
+export async function atomic(entries, { newPhotos = false } = {}) {
   const tx = (await db).transaction(
     [...new Set(entries.map((e) => e[0]))],
     'readwrite',
@@ -26,7 +26,9 @@ export async function atomic(entries) {
       writes.push(
         value === undefined
           ? tx.objectStore(store).delete(key)
-          : tx.objectStore(store).put(value, key),
+          : newPhotos && store === 'photos'
+            ? tx.objectStore(store).add(value, key)
+            : tx.objectStore(store).put(value, key),
       )
     }
   } catch (e) {
@@ -35,6 +37,40 @@ export async function atomic(entries) {
     throw e
   }
   await Promise.all(writes)
+}
+// Multiple tabs uploading siblings must use one proof even after a restart.
+export async function sessionProof(id, create) {
+  const tx = (await db).transaction('app', 'readwrite')
+  const key = 'photo-proof:' + id
+  const current = await tx.store.get(key)
+  const proof = current || create()
+  if (!current) await tx.store.add(proof, key)
+  await tx.done
+  return proof
+}
+// Restore a lost queue entry only while the photo is still pending. This
+// check and the job insertion share one transaction with other tabs.
+export async function restoreUploads(makeJob) {
+  const tx = (await db).transaction(['photos', 'queue'], 'readwrite')
+  const jobs = tx.objectStore('queue')
+  const photos = tx.objectStore('photos')
+  let cursor = await photos.openCursor()
+  while (cursor) {
+    const { id, status } = cursor.value
+    if (['Pending Sync', 'Upload Failed'].includes(status)) {
+      const [, key, job] = makeJob(id)
+      const old = await jobs.get(key)
+      if (!old && !(await jobs.get('delete:' + id))) await jobs.add(job, key)
+      else if (
+        old?.paused &&
+        !old.httpStatus &&
+        /station|permission denied|provision/i.test(old.error || '')
+      )
+        await jobs.put(job, key)
+    }
+    cursor = await cursor.continue()
+  }
+  await tx.done
 }
 export async function getDrafts() {
   const keys = await (await db).getAllKeys('app')
@@ -62,6 +98,16 @@ export async function credential() {
   return new TextDecoder().decode(
     await crypto.subtle.decrypt({ name: 'AES-GCM', iv: d.iv }, d.key, d.cipher),
   )
+}
+export async function forgetCredential(secret) {
+  const device = await get('device')
+  if (!device || (await credential()) !== secret) return false
+  const tx = (await db).transaction('app', 'readwrite')
+  const current = await tx.store.get('device')
+  const matches = current && device.iv.every((v, i) => current.iv[i] === v)
+  if (matches) await tx.store.delete('device')
+  await tx.done
+  return !!matches
 }
 export const explain = (e) =>
   e?.name === 'QuotaExceededError'

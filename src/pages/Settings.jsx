@@ -278,11 +278,39 @@ export default function SettingsPage() {
               </div>
             )}
             {title === 'Storage' && (
-              <small>
-                Trusted stations keep the original PNG locally by default. Cloud
-                copies use full-resolution JPEG. Local backup options apply only
-                to this browser. Unsynced files stay here until uploaded.
-              </small>
+              <>
+                {(!values.uploadRaw ||
+                  !values.upload ||
+                  !values.saveFramed ||
+                  !values.sync) && (
+                  <div className="row">
+                    <strong>Automatic photo sync is incomplete.</strong>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        edit((prev) => ({
+                          ...prev,
+                          uploadRaw: true,
+                          upload: true,
+                          saveFramed: true,
+                          sync: true,
+                        }))
+                      }
+                    >
+                      Enable raw and framed sync
+                    </button>
+                    <small>
+                      Save Settings to apply to all devices. Use Sync Pending
+                      Photos on each device for earlier local photos.
+                    </small>
+                  </div>
+                )}
+                <small>
+                  Browsers keep the original PNG locally by default. Cloud
+                  copies use full-resolution JPEG. Local backup options apply
+                  only to this browser. Unsynced files stay here until uploaded.
+                </small>
+              </>
             )}
             {title === 'Kiosk' && (
               <div onClick={(e) => e.preventDefault()}>

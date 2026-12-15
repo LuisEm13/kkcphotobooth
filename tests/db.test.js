@@ -302,20 +302,47 @@ test('remote gallery shares a session, commits one reservation per photo and del
       await scalar('select version v from booth_revision'),
       revision,
     )
-    const group = crypto.randomUUID()
-    const reserve = (id, digest) =>
-      scalar('select kkc_reserve_photo($1,$2,null,3,now(),$3,5100) v', [
-        id,
-        group,
-        digest,
-      ])
+    const guestGroup = crypto.randomUUID(),
+      proof = token(),
+      sibling = crypto.randomUUID(),
+      firstDigest = token()
+    const guest = (pid, digest, slot, key = proof) =>
+      scalar(
+        'select kkc_reserve_guest_photo($1,$2,null,1,now(),$3,5100,$4,$5) v',
+        [pid, guestGroup, digest, key, slot],
+      )
+    for (const role of ['anon', 'authenticated']) {
+      await db.exec('set role ' + role)
+      await assert.rejects(
+        guest(guestGroup, firstDigest, -1),
+        /permission denied/,
+      )
+    }
+    await db.exec('set role service_role')
+    assert.equal(await guest(guestGroup, firstDigest, -1), 'reserved')
+    assert.equal(await guest(guestGroup, firstDigest, -1), 'busy')
+    assert.equal(await guest(sibling, token(), 0, token()), 'conflict')
+    assert.equal(await guest(sibling, token(), 0), 'reserved')
+    assert.equal(await guest(crypto.randomUUID(), token(), 0), 'conflict')
+    assert.equal(await guest(crypto.randomUUID(), firstDigest, 1), 'conflict')
+    const group = crypto.randomUUID(),
+      owner = token()
+    const reserve = (id, digest, slot = -1) =>
+      scalar(
+        'select kkc_reserve_guest_photo($1,$2,null,3,now(),$3,5100,$4,$5) v',
+        [id, group, digest, owner, slot],
+      )
+    const galleryVersion = () =>
+      scalar('select gallery_version v from booth_revision')
+    const configVersion = await scalar('select version v from booth_revision')
     const originals = []
     for (const index of [2, 0, null, 1]) {
       const id = index === null ? group : crypto.randomUUID(),
         digest = token()
+      const before = await galleryVersion()
       if (index !== null) originals.push(id)
-      assert.equal(await reserve(id, digest), 'reserved')
-      assert.equal(await reserve(id, digest), 'busy')
+      assert.equal(await reserve(id, digest, index ?? -1), 'reserved')
+      assert.equal(await reserve(id, digest, index ?? -1), 'busy')
       await db.query(
         `insert into photos(id,session_id,capture_group,frame_name,storage_path,thumbnail_path,file_name,file_size,thumbnail_size,width,height,download_token_hash,download_expires_at,photo_type,is_original,capture_index)
  values($1,$2,$2,'Event',$3,$4,'test.jpg',5000,100,1200,1800,$5,now()+interval '1 day',$6,$7,$8)`,
@@ -330,12 +357,24 @@ test('remote gallery shares a session, commits one reservation per photo and del
           index,
         ],
       )
-      assert.equal(await reserve(id, digest), 'completed')
+      assert.notEqual(await galleryVersion(), before)
+      assert.equal(await reserve(id, digest, index ?? -1), 'completed')
     }
     const count = () =>
       scalar('select count(*)::int v from photos where session_id=$1', [group])
     assert.equal(await count(), 4)
+    const beforeRenew = await galleryVersion()
+    await db.query('update photos set download_expires_at=now() where id=$1', [
+      group,
+    ])
+    const beforeDelete = await galleryVersion()
+    assert.notEqual(beforeRenew, beforeDelete)
     await db.query('delete from photos where id=$1', [originals[0]])
+    assert.notEqual(await galleryVersion(), beforeDelete)
+    assert.equal(
+      await scalar('select version v from booth_revision'),
+      configVersion,
+    )
     assert.equal(await count(), 3)
     assert.equal(await reserve(originals[0], token()), 'deleted')
     await db.query('delete from photos where id=$1', [group])
