@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import sharp from 'sharp'
 
 test.use({
   hasTouch: true,
@@ -150,19 +151,36 @@ test('the filter screen can open an unlisted rear lens by facing mode', async ({
   await studio(page, 'limited', true)
   await expect(page.getByText('Choose a filter')).toBeVisible()
   await expect(button(page, back)).toBeInViewport({ ratio: 1 })
+  await expect(page.locator('.feed video')).toBeVisible()
+  await expect(page.locator('.frame-art')).toBeVisible()
+  const center = async () => {
+    const shot = sharp(await page.locator('.feed').screenshot())
+    const { width, height } = await shot.metadata()
+    return shot
+      .extract({
+        left: Math.floor(width / 2),
+        top: Math.floor(height / 2),
+        width: 1,
+        height: 1,
+      })
+      .raw()
+      .toBuffer()
+  }
   await expect
-    .poll(() =>
-      page.locator('.feed canvas').evaluate((c) => {
-        const [r, g, b, a] = c
-          .getContext('2d')
-          .getImageData(c.width / 2, c.height / 2, 1, 1).data
-        return a === 255 && r > g && r > b
-      }),
-    )
+    .poll(async () => {
+      const [r, g, b] = await center()
+      return r > g && r > b
+    })
     .toBe(true)
   await page.screenshot({ path: 'test-results/mobile-filter-switch.png' })
   await button(page, back).click()
   await expect(button(page, front)).toBeVisible()
+  await expect
+    .poll(async () => {
+      const [r, g, b] = await center()
+      return b > r && b > g
+    })
+    .toBe(true)
   await button(page, 'Continue').click()
   await expect(button(page, front)).toBeVisible()
   await expect(page.getByText(/360 × 640/)).toBeVisible()

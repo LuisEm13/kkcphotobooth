@@ -2,17 +2,16 @@ import { useEffect, useState, useRef } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { ArrowRight, Camera, Check, FlipHorizontal } from 'lucide-react'
 import { useBooth } from '../context'
-import { Head, Mini, useURL } from '../components/UI'
+import { Head, Mini, position, useURL } from '../components/UI'
 import { useCamera, CameraControls, capture } from '../components/Camera'
 import {
   filters,
   missing,
-  slot,
   frameGroups,
   frameDetails,
   preferredFrame,
 } from '../lib/model'
-import { decode, paint, drawPhoto } from '../lib/image'
+import { decode, paint } from '../lib/image'
 import { tone, shutter, unlock, music } from '../lib/audio'
 import { remove } from '../lib/store'
 export function Booth() {
@@ -29,12 +28,12 @@ export function Booth() {
     change({ ...d, frame: f, stage, ...extra })
     if (stage === 'preview') nav('/preview', { replace: true })
   }
-  function back() {
+  function back(filter = d.filter) {
     if (d.editing)
       return go('preview', { ...d.editing, editing: null, retake: null })
     if (d.stage === 'camera' && !f.raw && s.allowFilters) return go('filter')
     if (d.stage !== 'frame' && enabled.length > 1 && s.change)
-      return go('frame')
+      return go('frame', { filter })
     if (
       d.shots.some(Boolean) &&
       !confirm('End this session and discard the unfinished shots?')
@@ -44,8 +43,11 @@ export function Booth() {
     remove(d.id, 'drafts').catch(report)
     nav('/', { replace: true })
   }
-  const next = () =>
-    go(missing(f, d.shots).length ? 'camera' : 'preview', { editing: null })
+  const next = (filter = d.filter) =>
+    go(missing(f, d.shots).length ? 'camera' : 'preview', {
+      editing: null,
+      filter,
+    })
   if (d.stage === 'frame' && enabled.length > 1 && s.change)
     return (
       <main className="guest">
@@ -140,124 +142,30 @@ function Studio({ back, next, go, frame: f }) {
       environment: false,
     })
   const mirror = mirroring[cam.facing] ?? mirroring.user
-  const main = useRef(),
-    mini = useRef(),
-    run = useRef(0),
+  const run = useRef(0),
     locked = useRef(false),
     writing = useRef(false),
-    samples = useRef({}),
     video = cam.video
-  const heldURL = useURL(f.raw ? hold?.shot : null)
-  const [artwork, setArtwork] = useState(null)
-  useEffect(() => {
-    if (!f.file) return
-    let active = true
-    decode(f.file)
-      .then((image) => {
-        if (active) setArtwork({ source: f.file, image })
-      })
-      .catch(report)
-    return () => {
-      active = false
-    }
-  }, [f.file, report])
-  const overlay = artwork?.source === f.file ? artwork?.image : null
-  const active = hold?.index ?? nextIndex,
-    multi = f.slots.length > 1,
-    p = f.slots[active],
-    ratio = f.raw
-      ? cam.video.current?.videoWidth / cam.video.current?.videoHeight || 4 / 3
-      : multi
-        ? p.w / p.h
-        : f.width / f.height
-  useEffect(() => {
-    if (f.raw || !cam.stream || (f.file && !overlay)) return
-    let stop = false,
-      raf,
-      last = 0
-    async function setup() {
-      const photos = multi ? await Promise.all(d.shots.map(decode)) : [],
-        still = await decode(hold?.shot)
-      let samplesAt = 0
-      function render(time) {
-        if (stop || !main.current) return
-        if (!still) raf = requestAnimationFrame(render)
-        if (!still && (time - last < 33 || document.hidden)) return
-        last = time
-        const v = still || video.current
-        if (!v || (!still && v.readyState < 2)) return
-        const flip = mirror
-        if (multi) {
-          const c = main.current
-          drawPhoto(
-            c.getContext('2d'),
-            v,
-            slot(0, 0, c.width, c.height),
-            d.filter,
-            flip,
-          )
-          if (mini.current)
-            paint(
-              mini.current,
-              f,
-              photos,
-              overlay,
-              d.filter,
-              s.event,
-              v,
-              active,
-              flip,
-              d.mirrors,
-            )
-        } else
-          paint(
-            main.current,
-            f,
-            photos,
-            overlay,
-            d.filter,
-            s.event,
-            v,
-            active,
-            flip,
-            d.mirrors,
-          )
-        if (choosing && time - samplesAt >= 125) {
-          samplesAt = time
-          for (const [filter, c] of Object.entries(samples.current))
-            if (c)
-              drawPhoto(
-                c.getContext('2d'),
-                v,
-                slot(0, 0, c.width, c.height),
-                filter,
-                flip,
-              )
-        }
-      }
-      if (!stop) render(performance.now())
-    }
-    setup().catch(report)
-    return () => {
-      stop = true
-      cancelAnimationFrame(raf)
-    }
-  }, [
-    f,
-    d.shots,
-    d.mirrors,
-    d.filter,
-    active,
-    mirror,
-    hold,
-    s.event,
-    choosing,
-    video,
-    multi,
-    cam.stream,
-    overlay,
-    report,
-  ])
+  // Trying filters is local to Studio. Commit the choice with navigation,
+  // without cloning the full draft and PNG to IndexedDB on each tap.
+  const [selected, selectFilter] = useState(d.filter)
+  const filter = choosing ? selected : d.filter
+  const active = hold?.index ?? nextIndex
+  const multi = f.slots.length > 1
+  const framed = !f.raw && (choosing || !multi)
+  const p = f.slots[active]
+  const ratio = f.raw
+    ? cam.video.current?.videoWidth / cam.video.current?.videoHeight || 4 / 3
+    : framed
+      ? f.width / f.height
+      : p.w / p.h
+  const frameURL = useURL(framed ? f.file : null)
+  const heldURL = useURL(hold?.shot)
+  const photoStyle = {
+    filter: f.raw ? 'none' : filters[filter],
+    transform: mirror ? 'scaleX(-1)' : 'none',
+    objectFit: f.raw ? 'contain' : 'cover',
+  }
   useEffect(() => {
     const cancel = () => {
       run.current++
@@ -379,8 +287,10 @@ function Studio({ back, next, go, frame: f }) {
           ? 'One More!'
           : 'Get Ready!'
   return (
-    <main className="guest studio">
-      <Head back={back} disabled={busy} />
+    <main
+      className={choosing ? 'guest studio choosing-filter' : 'guest studio'}
+    >
+      <Head back={() => back(filter)} disabled={busy} />
       <h2>{choosing ? 'Choose a filter' : message}</h2>
       {!choosing && (
         <p>
@@ -393,82 +303,92 @@ function Studio({ back, next, go, frame: f }) {
           className="feed"
           style={{
             aspectRatio: ratio,
-            width:
-              'min(' +
-              (multi && !choosing ? 65 : 90) +
-              'vw, ' +
-              ratio * (choosing ? 39 : 54) +
-              'dvh)',
+            backgroundColor: framed ? f.color || '#fff' : undefined,
+            width: choosing
+              ? 'min(100%, calc(var(--preview-height) * ' + ratio + '))'
+              : 'min(' + (multi ? 65 : 90) + 'vw, ' + ratio * 54 + 'dvh)',
           }}
         >
-          <video
-            ref={video}
-            muted
-            playsInline
-            className={f.raw ? 'native-feed' : 'source'}
-            style={
-              f.raw
-                ? {
-                    visibility: cam.stream ? 'visible' : 'hidden',
-                    transform: mirror ? 'scaleX(-1)' : 'none',
-                  }
-                : undefined
-            }
-          />
-          {heldURL && (
+          {/* Keep the same video node mounted across filter, mirror and stage changes. */}
+          <div
+            className="live-slot"
+            style={framed ? position(p, f) : undefined}
+          >
+            <video
+              ref={video}
+              muted
+              playsInline
+              style={{
+                ...photoStyle,
+                visibility: cam.stream ? 'visible' : 'hidden',
+              }}
+            />
+            {heldURL && <img alt="" src={heldURL} style={photoStyle} />}
+          </div>
+          {framed &&
+            multi &&
+            f.slots.map(
+              (slot, i) =>
+                i !== active && (
+                  <OtherSlot
+                    key={i}
+                    slot={slot}
+                    frame={f}
+                    shot={d.shots[i]}
+                    filter={filter}
+                    mirror={d.mirrors?.[i]}
+                  />
+                ),
+            )}
+          {framed && frameURL && (
             <img
-              className="absolute inset-0 w-full h-full object-contain"
+              className="frame-art"
               alt=""
-              src={heldURL}
-              style={{ transform: mirror ? 'scaleX(-1)' : 'none' }}
+              src={frameURL}
+              onError={() => report(Error('Could not load the frame artwork.'))}
             />
           )}
-          {!f.raw && (
-            <canvas
-              ref={main}
-              style={{ visibility: cam.stream ? 'visible' : 'hidden' }}
-              width={Math.round(1360 * Math.min(1, ratio))}
-              height={Math.round(1360 * Math.min(1, 1 / ratio))}
-            />
+          {framed && f.brand && (
+            <div
+              className="imprint"
+              style={{
+                color: f.color?.startsWith('#f') ? '#933123' : '#ffeabc',
+              }}
+            >
+              ✦ {s.event} ✦
+            </div>
           )}
           {count > 0 && (
             <b className="count" key={count}>
               {count}
             </b>
           )}
-          {(!cam.stream || (f.file && !overlay)) && (
-            <Camera className="waiting" />
-          )}
+          {!cam.stream && <Camera className="waiting" />}
         </div>
         {multi && !choosing && (
-          <canvas
-            className="strip"
-            ref={mini}
-            width={Math.max(
-              1,
-              Math.round(640 * Math.min(1, f.width / f.height)),
-            )}
-            height={Math.max(
-              1,
-              Math.round(640 * Math.min(1, f.height / f.width)),
-            )}
+          <CaptureStrip
+            frame={f}
+            shots={d.shots}
+            mirrors={d.mirrors}
+            filter={filter}
+            video={video}
+            stream={cam.stream}
+            active={active}
+            mirror={mirror}
+            hold={hold}
           />
         )}
       </div>
       {flash && <div className="flash" />}
       {choosing && (
-        <div className="filterbar">
+        <div className="filterbar" role="group" aria-label="Photo filters">
           {Object.keys(filters).map((name) => (
             <button
-              className={d.filter === name ? 'chosen' : ''}
+              className={filter === name ? 'chosen' : ''}
+              aria-pressed={filter === name}
               key={name}
-              onClick={() => change({ ...d, filter: name })}
+              onClick={() => selectFilter(name)}
             >
-              <canvas
-                ref={(el) => (samples.current[name] = el)}
-                width="136"
-                height="88"
-              />
               {name}
             </button>
           ))}
@@ -478,7 +398,7 @@ function Studio({ back, next, go, frame: f }) {
         cam={cam}
         disabled={busy}
         onSwitch={(cameraChoice) => {
-          if (!locked.current) change({ ...d, cameraChoice })
+          if (!locked.current) change({ ...d, filter, cameraChoice })
         }}
       />
       <div className="row justify-center mt-4">
@@ -492,14 +412,14 @@ function Studio({ back, next, go, frame: f }) {
           {mirror ? 'on' : 'off'}
         </button>
         {choosing ? (
-          <button className="primary" onClick={next}>
+          <button className="primary" onClick={() => next(filter)}>
             Continue <ArrowRight />
           </button>
         ) : (
           <button
             className="primary"
             disabled={busy || (!cam.stream && !!indices.length)}
-            onClick={indices.length ? start : next}
+            onClick={indices.length ? start : () => next()}
           >
             <Camera />{' '}
             {busy
@@ -511,5 +431,110 @@ function Studio({ back, next, go, frame: f }) {
         )}
       </div>
     </main>
+  )
+}
+
+function OtherSlot({ slot, frame, shot, filter, mirror }) {
+  const url = useURL(shot)
+  return (
+    <div className="slot" style={position(slot, frame)}>
+      {url ? (
+        <img
+          src={url}
+          alt=""
+          className="w-full h-full object-cover"
+          style={{
+            filter: filters[filter],
+            transform: mirror ? 'scaleX(-1)' : 'none',
+          }}
+        />
+      ) : (
+        <Camera />
+      )}
+    </div>
+  )
+}
+
+// Only multi-shot capture needs the small progress strip beside the live feed.
+// Follow delivered video frames instead of polling the screen refresh rate.
+function CaptureStrip({
+  frame,
+  shots,
+  mirrors,
+  filter,
+  video,
+  stream,
+  active,
+  mirror,
+  hold,
+}) {
+  const canvas = useRef(null)
+  const { s, report } = useBooth()
+  useEffect(() => {
+    const camera = video.current
+    if (!camera || !stream) return
+    let stopped = false,
+      callback,
+      timer
+    async function setup() {
+      const [photos, overlay, still] = await Promise.all([
+        Promise.all(shots.map(decode)),
+        decode(frame.file),
+        decode(hold?.shot),
+      ])
+      function render() {
+        if (stopped || !canvas.current) return
+        if (!document.hidden && (still || camera.readyState >= 2))
+          paint(
+            canvas.current,
+            frame,
+            photos,
+            overlay,
+            filter,
+            s.event,
+            still || camera,
+            active,
+            mirror,
+            mirrors,
+          )
+        if (still) return
+        if (camera.requestVideoFrameCallback)
+          callback = camera.requestVideoFrameCallback(render)
+        else timer = setTimeout(render, 66)
+      }
+      render()
+    }
+    setup().catch(report)
+    return () => {
+      stopped = true
+      if (callback != null) camera.cancelVideoFrameCallback(callback)
+      clearTimeout(timer)
+    }
+  }, [
+    video,
+    stream,
+    frame,
+    shots,
+    mirrors,
+    filter,
+    s.event,
+    active,
+    mirror,
+    hold,
+    report,
+  ])
+  return (
+    <canvas
+      className="strip"
+      ref={canvas}
+      width={Math.max(
+        1,
+        Math.round(640 * Math.min(1, frame.width / frame.height)),
+      )}
+      height={Math.max(
+        1,
+        Math.round(640 * Math.min(1, frame.height / frame.width)),
+      )}
+    />
   )
 }
