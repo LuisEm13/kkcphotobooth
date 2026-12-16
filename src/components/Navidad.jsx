@@ -1,5 +1,6 @@
 import { MapPin } from 'lucide-react'
 import { defaults } from '../lib/model'
+import { BoothLogo } from './UI'
 
 export default function Navidad({ s, logo, children }) {
   const date = s.date || '2026-12-20'
@@ -9,10 +10,10 @@ export default function Navidad({ s, logo, children }) {
   })
   return (
     <>
-      <img
+      <BoothLogo
         className="church-mark"
-        src={logo || '/navidad/kkc.svg'}
-        alt={logo ? s.event : 'KKC'}
+        logo={logo}
+        alt={logo ? s.event : undefined}
       />
       <section className="celebration">
         <img

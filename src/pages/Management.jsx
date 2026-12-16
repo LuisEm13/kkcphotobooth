@@ -18,7 +18,7 @@ import {
   Check,
 } from 'lucide-react'
 import { useBooth } from '../context'
-import { Field, useURL } from '../components/UI'
+import { BoothLogo, Field, useURL } from '../components/UI'
 import { settleJob, fileKeys, list, get, put, remove } from '../lib/store'
 import {
   api,
@@ -116,7 +116,7 @@ export default function Management() {
   if ((!cloud && !trusted) || full)
     return (
       <main className="guest stack items-center justify-center">
-        <img src="/camera.svg" width="132" alt="" />
+        <BoothLogo width="132" alt="" />
         <h2>KKC Photo Booth</h2>
         <p>
           {full
@@ -141,7 +141,7 @@ export default function Management() {
       <div className="manage">
         <nav aria-label="Management">
           <Link className="wordmark" to="/">
-            <img width="56" src="/camera.svg" alt="" />
+            <BoothLogo width="56" alt="" />
             <span>
               KKC
               <br />

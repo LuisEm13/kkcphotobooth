@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useParams, useLocation } from 'react-router-dom'
 import { Download } from 'lucide-react'
-import { useURL } from '../components/UI'
-import { useBooth } from '../context'
+import { BoothLogo, useURL } from '../components/UI'
 import { download, extension } from '../lib/image'
 import { api, blob } from '../lib/cloud'
 export default function GuestDownload() {
-  const { s } = useBooth()
   const { token: path } = useParams(),
     { hash } = useLocation(),
     token = path === 'share' ? hash.slice(1) : path,
@@ -35,16 +33,7 @@ export default function GuestDownload() {
   }, [token])
   return (
     <main className="guest guest-download stack items-center justify-center">
-      {s.theme === 'Christmas' ? (
-        <img
-          className="download-mark"
-          width="120"
-          src="/navidad/pascua.webp"
-          alt="Pascua de Navidad"
-        />
-      ) : (
-        <img width="120" src="/camera.svg" alt="" />
-      )}
+      <BoothLogo className="download-mark" width="120" alt="" />
       <h2>KKC Photo Booth</h2>
       <h3>Merry Christmas!</h3>
       {file ? (

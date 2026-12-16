@@ -18,6 +18,16 @@ export function useURL(file) {
   }, [file])
   return url
 }
+export function BoothLogo({ logo, alt = 'KKC Photo Booth', ...props }) {
+  return (
+    <img
+      {...props}
+      src={logo || '/kkcphotoboothlogo.png'}
+      srcSet={logo ? undefined : '/icon-192.png 1x, /icon-512.png 2x'}
+      alt={alt}
+    />
+  )
+}
 export function Fullscreen() {
   const { full, fullscreen } = useBooth()
   return (
@@ -39,9 +49,9 @@ export function Head({ back, disabled }) {
         <ArrowLeft /> Back
       </button>
       {s.theme === 'Christmas' && (
-        <div className="booth-brand">
-          <img src={logo || '/navidad/kkc.svg'} alt={logo ? s.event : 'KKC'} />{' '}
-          Photo Booth
+        <div className={logo ? 'booth-brand custom-logo' : 'booth-brand'}>
+          <BoothLogo logo={logo} alt={logo ? s.event : undefined} />
+          {logo && 'Photo Booth'}
         </div>
       )}
       <div className="row">

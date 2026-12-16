@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Camera, Settings, WifiOff } from 'lucide-react'
 import { useBooth } from '../context'
-import { Fullscreen, useURL } from '../components/UI'
+import { BoothLogo, Fullscreen, useURL } from '../components/UI'
 import { unlock } from '../lib/audio'
 import { createSession } from '../lib/model'
 import { remove } from '../lib/store'
@@ -126,7 +126,7 @@ export default function Welcome() {
         </Navidad>
       ) : (
         <section className="invitation">
-          <img src={logo || '/camera.svg'} className="emblem" alt="" />
+          <BoothLogo logo={logo} className="emblem" alt="" />
           <div className="eyebrow">
             <span />
             {s.event}

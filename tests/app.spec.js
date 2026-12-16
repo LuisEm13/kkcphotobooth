@@ -5,6 +5,11 @@ import JSZip from 'jszip'
 import { readFile } from 'node:fs/promises'
 const pair = '/#setup=' + 'a'.repeat(64)
 const button = (page, name) => page.getByRole('button', { name, exact: true })
+async function checkLogo(image) {
+  await expect(image).toHaveAttribute('src', '/kkcphotoboothlogo.png')
+  await image.evaluate((img) => img.decode())
+  await expect(image).toBeVisible()
+}
 test('guest landing, management guard and mobile', async ({ page }) => {
   await page.goto('/')
   await expect(button(page, 'Start Photo Booth')).toBeVisible()
@@ -13,6 +18,7 @@ test('guest landing, management guard and mobile', async ({ page }) => {
   await page.getByAltText('Pascua de Navidad').evaluate((img) => img.decode())
   await expect(page.getByText('KKC Worship Hall')).toBeVisible()
   await expect(page.getByText('Luke 2:10–11')).toBeVisible()
+  await checkLogo(page.locator('.church-mark'))
   await page.screenshot({ path: 'test-results/welcome.png' })
   await page.getByTitle('Settings').click()
   await expect(page.getByText(/trusted event station/)).toBeVisible()
@@ -28,6 +34,9 @@ test('guest landing, management guard and mobile', async ({ page }) => {
   await button(page, 'Start Photo Booth').click()
   await expect(page.locator('.tile')).toHaveCount(8)
   await expect(page.locator('.chosen')).toContainText('Raw Photo (No Frame)')
+  await checkLogo(page.locator('.booth-brand img'))
+  const mark = await page.locator('.booth-brand img').boundingBox()
+  expect(mark.x + mark.width / 2).toBeCloseTo(page.viewportSize().width / 2, 1)
   await button(page, 'Continue').click()
   await expect(button(page, 'Take Photo')).toBeVisible()
   await expect(button(page, 'Switch to back camera')).toBeInViewport({
@@ -38,6 +47,7 @@ test('guest landing, management guard and mobile', async ({ page }) => {
   await expect(page.getByTitle('Switch camera')).toHaveCount(0)
   await page.goto('/download/bad')
   await expect(page.getByText('Invalid download link.')).toBeVisible()
+  await checkLogo(page.locator('.download-mark'))
 })
 test('Settings accepts a same-tab setup link and remembers this profile', async ({
   page,
@@ -50,7 +60,9 @@ test('Settings accepts a same-tab setup link and remembers this profile', async 
   })
   await unlock(page)
   await expect(page).toHaveURL(/\/settings$/)
+  await checkLogo(page.locator('.wordmark img'))
   await page.getByText('Lock management').click()
+  await checkLogo(page.locator('.admin-gate img'))
   await page.getByLabel('Administrator password').fill('not-the-right-password')
   await page.getByText('Unlock management', { exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('Incorrect')
@@ -286,6 +298,7 @@ test('production offline single capture and reload', async ({
   await page.reload()
   await context.setOffline(true)
   await page.reload()
+  await checkLogo(page.locator('.church-mark'))
   await page.getByAltText('Pascua de Navidad').evaluate((img) => img.decode())
   await button(page, 'Start Photo Booth').click()
   await expect(page.locator('.tile')).toHaveCount(8)

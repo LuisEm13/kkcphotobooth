@@ -37,8 +37,8 @@
 }
 .church-mark {
   position: absolute;
-  width: clamp(60px, min(6.7vw, 10.8svh), 144px);
-  height: clamp(48px, min(5.5vw, 8.9svh), 120px);
+  width: clamp(76px, min(10vw, 16svh), 180px);
+  height: clamp(76px, min(10vw, 16svh), 180px);
   object-fit: contain;
   left: 2.8vw;
   top: 3svh;
@@ -239,7 +239,13 @@
 }
 .booth-brand img {
   width: 2.8rem;
+  height: 2.8rem;
+  object-fit: contain;
   filter: drop-shadow(0 2px 3px #200);
+}
+.booth-brand:not(.custom-logo) img {
+  width: clamp(54px, 8svh, 74px);
+  height: auto;
 }
 [data-theme='Christmas'] .guest > :is(h2, h3) {
   text-shadow: 0 3px 12px #210101b0;
@@ -296,7 +302,7 @@
   gap: 1.1rem;
 }
 [data-theme='Christmas'] .download-mark {
-  width: min(42vw, 24svh);
+  width: min(36vw, 15svh);
   filter: drop-shadow(0 4px 5px #250002);
 }
 [data-theme='Christmas'] .guest-download h2 {
@@ -369,9 +375,9 @@
   .church-mark {
     left: 50%;
     transform: translateX(-50%);
-    top: 10.3svh;
-    width: min(16vw, 9svh);
-    height: min(13vw, 7svh);
+    top: 7svh;
+    width: min(24vw, 12svh);
+    height: min(24vw, 12svh);
   }
   .poster {
     padding-block: 18svh 18svh;
@@ -427,7 +433,7 @@
   }
 }
 @media (max-width: 540px) {
-  .booth-brand {
+  .booth-brand.custom-logo {
     left: calc(50% + 16px);
   }
   .booth-brand:has(+ .row span) {
@@ -450,7 +456,7 @@
   }
 }
 @media (max-width: 370px) {
-  .booth-brand {
+  .booth-brand.custom-logo {
     display: none;
   }
 }
@@ -470,5 +476,6 @@
   }
   .church-mark {
     width: 52px;
+    height: 52px;
   }
 }

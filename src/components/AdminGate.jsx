@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useBooth } from '../context'
+import { BoothLogo } from './UI'
 import { api, cloud, setAdminToken, sync, managing } from '../lib/cloud'
 import { get, put, remove } from '../lib/store'
 import { token } from '../lib/model'
@@ -156,7 +157,7 @@ export default function AdminGate({ children }) {
   if (unlocked) return children
   return (
     <main className="guest stack items-center justify-center admin-gate">
-      <img src="/camera.svg" width="96" alt="" />
+      <BoothLogo width="112" />
       <h2>{setup ? 'Set administrator password' : 'Administrator access'}</h2>
       {setup != null && (
         <form className="admin-access stack panel" onSubmit={submit}>
