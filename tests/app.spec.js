@@ -5,8 +5,8 @@ import JSZip from 'jszip'
 import { readFile } from 'node:fs/promises'
 const pair = '/#setup=' + 'a'.repeat(64)
 const button = (page, name) => page.getByRole('button', { name, exact: true })
-async function checkLogo(image) {
-  await expect(image).toHaveAttribute('src', '/kkcphotoboothlogo.png')
+async function checkLogo(image, src = '/kkcphotoboothlogo.png') {
+  await expect(image).toHaveAttribute('src', src)
   await image.evaluate((img) => img.decode())
   await expect(image).toBeVisible()
 }
@@ -18,7 +18,7 @@ test('guest landing, management guard and mobile', async ({ page }) => {
   await page.getByAltText('Pascua de Navidad').evaluate((img) => img.decode())
   await expect(page.getByText('KKC Worship Hall')).toBeVisible()
   await expect(page.getByText('Luke 2:10–11')).toBeVisible()
-  await checkLogo(page.locator('.church-mark'))
+  await checkLogo(page.locator('.church-mark'), '/logokkc.png')
   await page.screenshot({ path: 'test-results/welcome.png' })
   await page.getByTitle('Settings').click()
   await expect(page.getByText(/trusted event station/)).toBeVisible()
@@ -29,6 +29,7 @@ test('guest landing, management guard and mobile', async ({ page }) => {
   await button(page, 'Start Photo Booth').waitFor()
   await page.waitForTimeout(1300)
   await expect(page.getByText('Luke 2:10–11')).toBeHidden()
+  await checkLogo(page.locator('.church-mark'), '/logokkc.png')
   await expect(button(page, 'Start Photo Booth')).toBeInViewport({ ratio: 1 })
   await page.screenshot({ path: 'test-results/mobile.png' })
   await button(page, 'Start Photo Booth').click()
@@ -298,7 +299,7 @@ test('production offline single capture and reload', async ({
   await page.reload()
   await context.setOffline(true)
   await page.reload()
-  await checkLogo(page.locator('.church-mark'))
+  await checkLogo(page.locator('.church-mark'), '/logokkc.png')
   await page.getByAltText('Pascua de Navidad').evaluate((img) => img.decode())
   await button(page, 'Start Photo Booth').click()
   await expect(page.locator('.tile')).toHaveCount(8)
