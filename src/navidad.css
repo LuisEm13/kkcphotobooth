@@ -286,6 +286,11 @@
 [data-theme='Christmas'] .feed {
   background: #1a0906;
 }
+/* Show the full print rectangle including the four corners. */
+.studio .feed.multi,
+[data-theme='Christmas'] .guest .review .final {
+  border-radius: 0;
+}
 [data-theme='Christmas'] .guest-download {
   padding: max(1.5rem, 5svh) 5vw;
   gap: 1.1rem;

@@ -28,7 +28,7 @@ import {
 } from './lib/cloud'
 import { useLocation } from 'react-router-dom'
 import { defaults, isDefaultLayout, preferredFrame } from './lib/model'
-import { catalog, migrateLocalFrame } from './lib/frames'
+import { catalog, migrateLocalFrame, repairSession } from './lib/frames'
 const Context = createContext(null)
 export const useBooth = () => useContext(Context)
 export function Provider({ children }) {
@@ -194,7 +194,7 @@ export function Provider({ children }) {
           settings: { ...defaults, ...config.settings },
         })
       const id = sessionStorage.getItem('session')
-      if (id) setDraft((await get(id, 'drafts')) || null)
+      if (id) setDraft(repairSession(await get(id, 'drafts')) || null)
       if (id && config)
         pin({
           settings: { ...defaults, ...config.settings },
@@ -287,6 +287,7 @@ export function Provider({ children }) {
           .then(() => setDraft((prev) => (prev?.id === d.id ? d : prev)))
       }
       if (!d || d.id !== draft?.id) pin(d ? config : null)
+      if (d && d.id !== draft?.id) d = repairSession(d)
       setDraft(d)
       if (!d) {
         sessionStorage.removeItem('session')

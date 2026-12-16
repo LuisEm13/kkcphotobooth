@@ -253,7 +253,7 @@ export async function loadConfig(trusted, report, known) {
     if (old?.thumbnail && f.version === old.version) f.thumbnail = old.thumbnail
     delete f.cached
     delete f.url
-    frames.push(f)
+    frames.push(migrateLocalFrame(f))
   }
   return {
     settings,

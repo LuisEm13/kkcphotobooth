@@ -65,6 +65,11 @@ test('multiple same-name PNGs, preferred frame, disabling, duplication and delet
     await page.getByText('Save frame', { exact: true }).click()
   }
   await expect(card(page, 'Red landscape')).toContainText('1 photo · Landscape')
+  expect(
+    await page.evaluate(async () =>
+      (await import('/src/lib/store.js')).getDrafts(),
+    ),
+  ).toEqual([])
   await expect(card(page, 'Red portrait')).toContainText('1 photo · Portrait')
   for (const name of ['Red landscape', 'Red portrait']) {
     const image = card(page, name).getByRole('img')
@@ -281,4 +286,112 @@ test('large transparent PNG retains its size, file and separate frame ID', async
       path.replace('public', ''),
     ),
   ).toBe(true)
+})
+
+test('saving a resumed frame clears only its own draft, including after reload', async ({
+  page,
+}) => {
+  await page.goto(setup)
+  await expect(page.getByText(/station is ready/)).toBeVisible()
+  await page.goto('/frames')
+  await unlock(page)
+  const frames = await page.evaluate(async () => {
+    const { catalog } = await import('/src/lib/frames.js')
+    const { put } = await import('/src/lib/store.js')
+    const designs = catalog([]).filter((f) => f.slots.length > 2)
+    for (const frame of designs) {
+      const draft = structuredClone(frame)
+      draft.slots[0].x += 3
+      await put('editor-' + draft.id, draft)
+    }
+    return designs
+  })
+  await page.reload()
+  await unlock(page)
+  const drafts = page.getByRole('link', { name: /Resume frame draft/ })
+  await expect(drafts).toHaveCount(3)
+  // A resumed draft without new edits never needs to be written back.
+  await page.evaluate(() => {
+    window.editorWrites = []
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name === 'app' && String(key).startsWith('editor-'))
+        window.editorWrites.push(key)
+      return put.call(this, value, key)
+    }
+  })
+  for (const [index, frame] of frames.entries()) {
+    await drafts.filter({ hasText: frame.name }).click()
+    await expect(page.getByLabel('X', { exact: true })).toHaveValue(
+      String(frame.slots[0].x + 3),
+    )
+    await page.getByRole('button', { name: 'Save frame', exact: true }).click()
+    await expect(card(page, frame.name)).toBeVisible()
+    const result = await page.evaluate(async (id) => {
+      const { get, getDrafts } = await import('/src/lib/store.js')
+      return {
+        drafts: (await getDrafts()).map((d) => d.id).sort(),
+        x: (await get('config')).frames.find((f) => f.id === id).slots[0].x,
+      }
+    }, frame.id)
+    expect(await page.evaluate(() => window.editorWrites)).toEqual([])
+    expect(result.x).toBe(frame.slots[0].x + 3)
+    expect(result.drafts).toEqual(
+      frames
+        .slice(index + 1)
+        .map((f) => f.id)
+        .sort(),
+    )
+    await expect(drafts).toHaveCount(frames.length - index - 1)
+  }
+  await page.reload()
+  await unlock(page)
+  await expect(card(page, frames[0].name)).toBeVisible()
+  await expect(drafts).toHaveCount(0)
+})
+
+test('stale entries disappear while unsaved caption edits and new uploads remain recoverable', async ({
+  page,
+}) => {
+  await page.goto(setup)
+  await expect(page.getByText(/station is ready/)).toBeVisible()
+  const { edited, newId } = await page.evaluate(async () => {
+    const { catalog } = await import('/src/lib/frames.js')
+    const { put } = await import('/src/lib/store.js')
+    const frames = catalog([]).filter((f) => f.slots.length > 1)
+    const [edited, ...saved] = frames
+    const newId = crypto.randomUUID()
+    for (const f of saved) {
+      await put('editor-' + f.id, {
+        ...f,
+        thumbnail: new Blob(),
+        version: crypto.randomUUID(),
+      })
+    }
+    await put('editor-' + edited.id, { ...edited, brand: true })
+    await put('editor-' + newId, {
+      ...edited,
+      id: newId,
+      name: 'Pending upload',
+    })
+    return { edited, newId }
+  })
+  await page.goto('/frames')
+  await unlock(page)
+  const drafts = page.getByRole('link', { name: /Resume frame draft/ })
+  await expect(drafts).toHaveCount(2)
+  const keys = async () =>
+    page.evaluate(async () => {
+      const { getDrafts } = await import('/src/lib/store.js')
+      return (await getDrafts()).map((f) => f.id).sort()
+    })
+  expect(await keys()).toEqual([edited.id, newId].sort())
+  await drafts.filter({ hasText: edited.name }).click()
+  await expect(page.getByLabel('Event caption')).toBeChecked()
+  await page.getByLabel('Frame name').fill(' ')
+  await page.getByRole('button', { name: 'Save frame', exact: true }).click()
+  await expect(page.getByText(/Check the name/)).toBeVisible()
+  await page.getByRole('link', { name: 'Back to Frame Manager' }).click()
+  await expect(drafts).toHaveCount(2)
+  expect(await keys()).toEqual([edited.id, newId].sort())
 })

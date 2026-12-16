@@ -72,11 +72,20 @@ export async function restoreUploads(makeJob) {
   }
   await tx.done
 }
-export async function getDrafts() {
-  const keys = await (await db).getAllKeys('app')
-  return Promise.all(
-    keys.filter((k) => k.startsWith('editor-')).map((k) => get(k)),
-  )
+export async function getDrafts(isSaved) {
+  // Check and remove redundant editor entries in one transaction so a
+  // concurrent edit cannot replace the value between the read and delete.
+  const tx = (await db).transaction('app', isSaved ? 'readwrite' : 'readonly')
+  const drafts = []
+  const range = IDBKeyRange.bound('editor-', 'editor-\uffff')
+  let cursor = await tx.store.openCursor(range)
+  while (cursor) {
+    if (isSaved?.(cursor.value)) await cursor.delete()
+    else drafts.push(cursor.value)
+    cursor = await cursor.continue()
+  }
+  await tx.done
+  return drafts
 }
 export async function protect(secret, expires) {
   const key = await crypto.subtle.generateKey(

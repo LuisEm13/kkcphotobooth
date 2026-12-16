@@ -1,3 +1,4 @@
+import { repairSession } from './frames'
 import { token } from './model'
 import { thumb, decode, compose, optimize } from './image'
 import { atomic, get, list } from './store'
@@ -105,9 +106,10 @@ export async function recoverPhotos(s) {
       ])
     }
     if (include)
-      for (const d of drafts) {
+      for (const draft of drafts) {
         if (!managing()) break
         try {
+          const d = repairSession(draft)
           const result = d.frame.raw
             ? await decode(d.shots[0])
             : await compose(d.frame, d.shots, d.filter, s.event, d.mirrors)

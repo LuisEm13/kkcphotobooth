@@ -91,7 +91,12 @@ export async function inspect(file) {
   const img = await check(file, true),
     width = img.naturalWidth,
     height = img.naturalHeight,
-    r = Math.min(1, 800 / Math.max(width, height))
+    // Keep print-size openings pixel-exact when re-detecting or importing
+    // the frame pack. Bound the flood-fill memory for larger custom files.
+    r =
+      width * height <= 1200 * 1800
+        ? 1
+        : Math.min(1, 800 / Math.max(width, height))
   const c = canvas(Math.round(width * r), Math.round(height * r)),
     ctx = c.getContext('2d')
   ctx.drawImage(img, 0, 0, c.width, c.height)
@@ -175,8 +180,10 @@ export function paint(
     ctx.translate(s.x + s.w / 2, s.y + s.h / 2)
     ctx.rotate((s.angle * Math.PI) / 180)
     ctx.strokeStyle = '#ffbd35'
-    ctx.lineWidth = f.width * 0.014
-    ctx.strokeRect(-s.w / 2, -s.h / 2, s.w, s.h)
+    // Keep the progress highlight outside the actual photo opening.
+    const line = Math.max(2, f.width * 0.006)
+    ctx.lineWidth = line
+    ctx.strokeRect(-(s.w + line) / 2, -(s.h + line) / 2, s.w + line, s.h + line)
   }
   ctx.restore()
 }

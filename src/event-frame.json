@@ -49,7 +49,7 @@
   },
   {
     "id": "00000000-0000-4000-8000-000000000009",
-    "version": "6dd7374d-60cd-4d2c-ae13-8ecf8efcd720",
+    "version": "ca00faa0-bca7-41e2-85f8-dab8b73493ec",
     "name": "Pascua de Navidad · Double",
     "artwork": "/frames/Pascua-de-Navidad-Double.png",
     "layout": "4 × 6",
@@ -61,18 +61,18 @@
     "transparent": true,
     "slots": [
       {
-        "x": 76,
-        "y": 366,
-        "w": 1050,
-        "h": 514,
+        "x": 42,
+        "y": 284,
+        "w": 1116,
+        "h": 652,
         "angle": 0,
         "radius": 0
       },
       {
-        "x": 76,
-        "y": 917,
-        "w": 1051,
-        "h": 604,
+        "x": 42,
+        "y": 960,
+        "w": 1116,
+        "h": 652,
         "angle": 0,
         "radius": 0
       }
@@ -81,7 +81,7 @@
   },
   {
     "id": "00000000-0000-4000-8000-00000000000a",
-    "version": "45d65fc9-a787-4597-a22a-602095bcecc0",
+    "version": "fe92c8b0-c458-45da-8bf1-009189714828",
     "name": "Pascua de Navidad · Strip · 3",
     "artwork": "/frames/Pascua-de-Navidad-Strip-3.png",
     "layout": "2 × 6",
@@ -93,26 +93,26 @@
     "transparent": true,
     "slots": [
       {
-        "x": 38,
-        "y": 205,
-        "w": 525,
-        "h": 432,
+        "x": 28,
+        "y": 238,
+        "w": 544,
+        "h": 456,
         "angle": 0,
         "radius": 0
       },
       {
-        "x": 38,
-        "y": 661,
-        "w": 525,
-        "h": 391,
+        "x": 28,
+        "y": 712,
+        "w": 544,
+        "h": 456,
         "angle": 0,
         "radius": 0
       },
       {
-        "x": 38,
-        "y": 1075,
-        "w": 525,
-        "h": 570,
+        "x": 28,
+        "y": 1186,
+        "w": 544,
+        "h": 456,
         "angle": 0,
         "radius": 0
       }
@@ -121,7 +121,7 @@
   },
   {
     "id": "00000000-0000-4000-8000-00000000000b",
-    "version": "e54f2b29-9aef-4261-927e-9780a71e0f62",
+    "version": "1e11b74a-007f-48a1-85b5-96271d19fddb",
     "name": "Pascua de Navidad · Strip · 4",
     "artwork": "/frames/Pascua-de-Navidad-Strip-4.png",
     "layout": "2 × 6",
@@ -133,34 +133,34 @@
     "transparent": true,
     "slots": [
       {
-        "x": 36,
-        "y": 198,
-        "w": 528,
-        "h": 328,
+        "x": 28,
+        "y": 236,
+        "w": 544,
+        "h": 338,
         "angle": 0,
         "radius": 0
       },
       {
-        "x": 36,
-        "y": 549,
-        "w": 528,
-        "h": 323,
+        "x": 28,
+        "y": 592,
+        "w": 544,
+        "h": 338,
         "angle": 0,
         "radius": 0
       },
       {
-        "x": 36,
-        "y": 895,
-        "w": 528,
-        "h": 318,
+        "x": 28,
+        "y": 948,
+        "w": 544,
+        "h": 338,
         "angle": 0,
         "radius": 0
       },
       {
-        "x": 36,
-        "y": 1236,
-        "w": 528,
-        "h": 395,
+        "x": 28,
+        "y": 1304,
+        "w": 544,
+        "h": 338,
         "angle": 0,
         "radius": 0
       }
@@ -169,7 +169,7 @@
   },
   {
     "id": "00000000-0000-4000-8000-00000000000c",
-    "version": "221e8d96-d18f-4e97-b1a4-3ec9e36c19cd",
+    "version": "331bd963-0dd2-43a0-8c06-6ebcf0a9a33f",
     "name": "Pascua de Navidad · Grid 2 × 2",
     "artwork": "/frames/Pascua-de-Navidad-Grid-2x2.png",
     "layout": "4 × 6",
@@ -181,34 +181,34 @@
     "transparent": true,
     "slots": [
       {
-        "x": 75,
-        "y": 380,
-        "w": 513,
-        "h": 482,
+        "x": 42,
+        "y": 188,
+        "w": 546,
+        "h": 700,
         "angle": 0,
         "radius": 0
       },
       {
-        "x": 614,
-        "y": 380,
-        "w": 513,
-        "h": 482,
+        "x": 612,
+        "y": 188,
+        "w": 546,
+        "h": 700,
         "angle": 0,
         "radius": 0
       },
       {
-        "x": 75,
-        "y": 886,
-        "w": 513,
-        "h": 635,
+        "x": 42,
+        "y": 912,
+        "w": 546,
+        "h": 700,
         "angle": 0,
         "radius": 0
       },
       {
-        "x": 614,
-        "y": 886,
-        "w": 514,
-        "h": 635,
+        "x": 612,
+        "y": 912,
+        "w": 546,
+        "h": 700,
         "angle": 0,
         "radius": 0
       }

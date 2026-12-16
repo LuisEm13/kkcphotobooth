@@ -30,7 +30,11 @@ import {
   frameDetails,
   frameGroups,
 } from '../lib/model'
-import { isBundled } from '../lib/frames'
+import {
+  isBundled,
+  matchesSavedFrame,
+  repairGeneratedFrame,
+} from '../lib/frames'
 import { get, put, remove, getDrafts } from '../lib/store'
 import {
   compose,
@@ -46,10 +50,17 @@ export function Frames() {
   const upload = useRef()
   const [unsaved, setUnsaved] = useState([])
   useEffect(() => {
-    getDrafts()
-      .then((items) => setUnsaved(items.filter((f) => !isDefaultLayout(f.id))))
+    let active = true
+    const saved = new Map(frames.map((f) => [f.id, f]))
+    getDrafts((draft) => matchesSavedFrame(draft, saved.get(draft.id)))
+      .then((items) => {
+        if (active) setUnsaved(items.filter((f) => !isDefaultLayout(f.id)))
+      })
       .catch(report)
-  }, [report])
+    return () => {
+      active = false
+    }
+  }, [frames, report])
   const [search, filter] = useState(''),
     [sort, order] = useState('Preferred first'),
     [loading, load] = useState(false)
@@ -312,11 +323,23 @@ export function Editor() {
     { id } = useParams(),
     [initial, set] = useState(null)
   useEffect(() => {
-    if (isDefaultLayout(id)) return
+    // Keep one opening snapshot per editor. A save or background refresh
+    // replaces the catalog and must not make the open frame dirty again.
+    if (isDefaultLayout(id) || initial?.id === id) return
+    let active = true
+    const saved = frames.find((f) => f.id === id)
     get('editor-' + id)
-      .then((d) => set(d || frames.find((f) => f.id === id)))
+      .then((d) => {
+        if (active)
+          set(
+            !d || matchesSavedFrame(d, saved) ? saved : repairGeneratedFrame(d),
+          )
+      })
       .catch(report)
-  }, [frames, id, report])
+    return () => {
+      active = false
+    }
+  }, [frames, id, initial?.id, report])
   if (isDefaultLayout(id))
     return (
       <p>
@@ -374,7 +397,8 @@ function Workspace({ initial }) {
   function history(from, to) {
     if (from.current.length) {
       to.current.push(f)
-      set(from.current.pop())
+      // Undo back to the opening state must supersede an already flushed edit.
+      set({ ...from.current.pop() })
       show(null)
     }
   }
@@ -510,7 +534,7 @@ function Workspace({ initial }) {
   }
   return (
     <>
-      <div className="frame-meta">
+      <div className="frame-meta" inert={saving}>
         <Field
           label="Frame name"
           maxLength={95}
@@ -529,6 +553,7 @@ function Workspace({ initial }) {
       )}
       <div
         className="editor-toolbar panel"
+        inert={saving}
         role="group"
         aria-label="Frame tools"
       >
@@ -587,7 +612,7 @@ function Workspace({ initial }) {
           </button>
         </div>
       </div>
-      <div className="editor">
+      <div className="editor" inert={saving}>
         <div className="workbench panel">
           <div className="canvas-bar">
             <b>

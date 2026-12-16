@@ -300,7 +300,7 @@ function Studio({ back, next, go, frame: f }) {
       )}
       <div className="viewfinder">
         <div
-          className="feed"
+          className={multi ? 'feed multi' : 'feed'}
           style={{
             aspectRatio: ratio,
             backgroundColor: framed ? f.color || '#fff' : undefined,
@@ -523,18 +523,14 @@ function CaptureStrip({
     hold,
     report,
   ])
+  // The two print sizes share an exact 1:3 downscale at 600px.
+  const scale = 600 / Math.max(frame.width, frame.height)
   return (
     <canvas
       className="strip"
       ref={canvas}
-      width={Math.max(
-        1,
-        Math.round(640 * Math.min(1, frame.width / frame.height)),
-      )}
-      height={Math.max(
-        1,
-        Math.round(640 * Math.min(1, frame.height / frame.width)),
-      )}
+      width={Math.max(1, Math.round(frame.width * scale))}
+      height={Math.max(1, Math.round(frame.height * scale))}
     />
   )
 }

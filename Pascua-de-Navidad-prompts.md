@@ -1,6 +1,6 @@
 # Pascua de Navidad · KKC Christmas Celebration 2026
 
-The six new layouts use the built-in ImageGen tool and the original [portrait](public/frames/Pascua-de-Navidad-KKC-2026.png) as their reference. PNG exports retain transparency and use 300 pixels per inch. Each print's layout and capture order are in [event-frame.json](src/event-frame.json).
+These prompts document the original illustrations based on the [portrait](public/frames/Pascua-de-Navidad-KKC-2026.png). The four multi-photo designs now use [a region-based generator](scripts/generate-layouts.js). Follow the [rebuild instructions](README.md#rebuild-the-four-multi-photo-prints) to regenerate the transparent PNGs at 300 pixels per inch. Each print's current layout and capture order are in [event-frame.json](src/event-frame.json).
 
 ## [Landscape](public/frames/Pascua-de-Navidad-Landscape.png) · 1800 × 1200 px
 

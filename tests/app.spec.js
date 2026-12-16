@@ -624,13 +624,25 @@ test('all seven Navidad layouts show each capture in order with the print overla
             .data,
         ),
       )
-      results.push({ size: [c.width, c.height], colors, holes: slots.length })
+      // Every pixel of each generated opening must be filled by its
+      // own capture all the way to the edges, including the corners.
+      if (frame.slots.length > 1) {
+        for (const [i, p] of frame.slots.entries()) {
+          const pixels = c
+            .getContext('2d')
+            .getImageData(p.x, p.y, p.w, p.h).data
+          if (pixels.some((v, index) => v !== colors[i][index % 4]))
+            throw Error(frame.name + ' capture clipped in slot ' + (i + 1))
+        }
+      }
+      results.push({ size: [c.width, c.height], colors, slots })
     }
     return results
   }, frames)
   const counts = [1, 1, 2, 3, 4, 4, 1]
   for (const [i, r] of rendered.entries()) {
-    expect(r.holes).toBe(counts[i])
+    expect(r.slots).toHaveLength(counts[i])
+    if (counts[i] > 1) expect(r.slots).toEqual(frames[i].slots)
     expect(r.size).toEqual([frames[i].width, frames[i].height])
     expect(r.colors).toEqual(
       [
