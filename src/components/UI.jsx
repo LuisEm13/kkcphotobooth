@@ -94,19 +94,20 @@ export function Field({
   )
 }
 export function Mini({ frame: f }) {
-  const { s } = useBooth(),
-    url = useURL(f.thumbnail || f.preview || f.file)
+  const { s } = useBooth()
+  // A saved thumbnail already includes the slot fills and event text.
+  const preview = f.file === f.artwork && f.preview
+  const composed = !preview && f.thumbnail
+  const url = useURL(preview || f.thumbnail || f.file)
   if (f.raw)
     return (
       <div className="raw-icon">
         <Camera aria-hidden />
       </div>
     )
-  if (f.thumbnail)
-    return <img className="mini w-full h-full" src={url} alt={f.name} />
   return (
     <div
-      className="mini"
+      className={composed ? 'mini composed' : 'mini'}
       style={{
         aspectRatio: f.width / f.height,
         background: f.color || 'white',
@@ -116,13 +117,17 @@ export function Mini({ frame: f }) {
     >
       {f.slots.map((p, i) => (
         <div className="slot" key={i} style={position(p, f)}>
-          <Camera />
+          <Camera aria-hidden />
         </div>
       ))}
       {url && (
-        <img src={url} className="absolute inset-0 w-full h-full" alt="" />
+        <img
+          src={url}
+          className="absolute inset-0 w-full h-full"
+          alt={composed ? f.name : ''}
+        />
       )}
-      {f.brand && (
+      {!composed && f.brand && (
         <div
           className="imprint"
           style={{ color: f.color?.startsWith('#f') ? '#862027' : '#ffeabd' }}

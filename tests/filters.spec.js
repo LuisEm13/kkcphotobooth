@@ -126,6 +126,7 @@ test('all nine filters fit beside a single framed preview on phones and tablets'
   await openFilters(page, 720, 'Pascua de Navidad · Double')
   await button(page, 'Sepia').click()
   await expect(page.locator('.frame-art')).toBeVisible()
+  await page.locator('.frame-art').evaluate((image) => image.decode())
   await expect(page.locator('.studio canvas')).toHaveCount(0)
   await expect(page.locator('.feed video')).toHaveCSS('filter', 'sepia(0.9)')
   for (const [width, height] of [

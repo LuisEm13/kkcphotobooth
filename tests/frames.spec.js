@@ -72,6 +72,7 @@ test('multiple same-name PNGs, preferred frame, disabling, duplication and delet
   ).toEqual([])
   await expect(card(page, 'Red portrait')).toContainText('1 photo · Portrait')
   for (const name of ['Red landscape', 'Red portrait']) {
+    await expect(card(page, name).locator('.slot > svg')).toBeVisible()
     const image = card(page, name).getByRole('img')
     await expect(image).toBeVisible()
     await image.evaluate((el) => el.decode())

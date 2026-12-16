@@ -161,6 +161,7 @@ function Studio({ back, next, go, frame: f }) {
       : p.w / p.h
   const frameURL = useURL(framed ? f.file : null)
   const heldURL = useURL(hold?.shot)
+  const waiting = !cam.stream && !heldURL
   const photoStyle = {
     filter: f.raw ? 'none' : filters[filter],
     transform: mirror ? 'scaleX(-1)' : 'none',
@@ -311,7 +312,7 @@ function Studio({ back, next, go, frame: f }) {
         >
           {/* Keep the same video node mounted across filter, mirror and stage changes. */}
           <div
-            className="live-slot"
+            className={waiting ? 'live-slot slot' : 'live-slot'}
             style={framed ? position(p, f) : undefined}
           >
             <video
@@ -324,6 +325,7 @@ function Studio({ back, next, go, frame: f }) {
               }}
             />
             {heldURL && <img alt="" src={heldURL} style={photoStyle} />}
+            {waiting && <Camera aria-hidden />}
           </div>
           {framed &&
             multi &&
@@ -363,7 +365,6 @@ function Studio({ back, next, go, frame: f }) {
               {count}
             </b>
           )}
-          {!cam.stream && <Camera className="waiting" />}
         </div>
         {multi && !choosing && (
           <CaptureStrip
@@ -449,7 +450,7 @@ function OtherSlot({ slot, frame, shot, filter, mirror }) {
           }}
         />
       ) : (
-        <Camera />
+        <Camera aria-hidden />
       )}
     </div>
   )

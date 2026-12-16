@@ -436,13 +436,17 @@ h1 {
 }
 .mini {
   position: relative;
-  object-fit: contain;
   max-height: 100%;
   filter: drop-shadow(0 4px 6px #0002);
   container-type: inline-size;
 }
+.mini.composed .slot {
+  background: transparent;
+  z-index: 1;
+}
 .slot {
   position: absolute;
+  container-type: size;
   background: #bccfc7;
   display: grid;
   place-items: center;
@@ -450,9 +454,10 @@ h1 {
   overflow: hidden;
 }
 .slot svg {
-  width: 14cqw;
-  height: 14cqw;
-  max-height: 65%;
+  /* Scale from the shorter side of this opening, including narrow strips. */
+  --icon-size: min(60cqmin, clamp(12px, 24cqmin, 48px));
+  width: var(--icon-size);
+  height: var(--icon-size);
 }
 .imprint {
   position: absolute;
@@ -523,7 +528,6 @@ h1 {
   height: 100%;
   pointer-events: none;
 }
-.waiting,
 .count {
   position: absolute;
   inset: 0;

@@ -8,6 +8,93 @@ const frames = JSON.parse(readFileSync('src/event-frame.json')).filter(
 )
 const legacy = JSON.parse(readFileSync('src/legacy-frame-slots.json'))
 
+async function checkCameraIcons(container, count) {
+  const icons = container.locator('.slot > svg, .raw-icon > svg')
+  await expect(icons).toHaveCount(count)
+  const measurements = await icons.evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const icon = node.getBoundingClientRect()
+      const slot = node.parentElement.getBoundingClientRect()
+      return {
+        offset:
+          Math.max(
+            Math.abs(icon.left + icon.right - slot.left - slot.right),
+            Math.abs(icon.top + icon.bottom - slot.top - slot.bottom),
+          ) / 2,
+        fits:
+          icon.width > 0 &&
+          icon.width <= slot.width &&
+          icon.height <= slot.height,
+        color: getComputedStyle(node).color,
+        size: icon.width,
+      }
+    }),
+  )
+  for (const icon of measurements) {
+    expect(icon.offset).toBeLessThan(0.1)
+    expect(icon.fits).toBe(true)
+    expect(icon.color).toBe(measurements[0].color)
+    expect(icon.size).toBeCloseTo(measurements[0].size, 1)
+  }
+}
+
+test('each empty slot centers its own camera icon until live video starts', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const media = navigator.mediaDevices
+    const open = media.getUserMedia.bind(media)
+    media.getUserMedia = (options) =>
+      window.allowCamera
+        ? open(options)
+        : Promise.reject(new DOMException('Denied', 'NotAllowedError'))
+  })
+  await page.goto('/')
+  const designs = await page.evaluate(async () => {
+    const { catalog } = await import('/src/lib/frames.js')
+    return catalog([]).map((f) => ({ name: f.name, count: f.slots.length }))
+  })
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  await button('Start Photo Booth').click()
+  const feed = page.locator('.feed')
+  for (const { name, count } of designs) {
+    await test.step(name, async () => {
+      const tile = page
+        .locator('.tile')
+        .filter({ has: page.getByText(name, { exact: true }) })
+      await checkCameraIcons(tile, count)
+      await tile.click()
+      await button('Continue').click()
+      await expect(page.getByRole('alert')).toContainText('permission denied')
+      await expect(feed.locator('svg')).toHaveCount(count)
+      for (const [width, height] of [
+        [375, 812],
+        [768, 1024],
+        [1440, 900],
+      ]) {
+        await page.setViewportSize({ width, height })
+        await checkCameraIcons(feed, count)
+      }
+      if (count === 2) {
+        await feed.locator('.frame-art').evaluate((image) => image.decode())
+        await feed.screenshot({ path: 'test-results/double-camera.png' })
+        await page.evaluate(() => {
+          window.allowCamera = true
+        })
+        await button('Retry').click()
+        await expect(page.getByText(/Connected/)).toBeVisible()
+        await expect(feed.locator('.live-slot svg')).toHaveCount(0)
+        await expect(feed.locator('video')).toBeVisible()
+        await checkCameraIcons(feed, count - 1)
+        await page.evaluate(() => {
+          window.allowCamera = false
+        })
+      }
+      await button('Back').click()
+    })
+  }
+})
+
 async function checkPositions(parent, selector, frame) {
   const elements = parent.locator(selector)
   await expect(elements).toHaveCount(frame.slots.length)
